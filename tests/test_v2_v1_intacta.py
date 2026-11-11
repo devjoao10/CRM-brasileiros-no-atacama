@@ -94,8 +94,15 @@ _PROTEGIDOS = (
     # resposta da Bia e descartada se ela foi desligada durante a chamada ao
     # agente; o ramo degradado preserva o dono; payload ganha `na_fila_humana`.
     # Nenhuma referencia as colunas da V2 — a Familia B.1 continua verde.
+    # BIA-RESILIENCIA-01 / F13 (decisao do dono, plano de 2026-11-11: nenhum texto
+    # fixo com cara de erro chega ao cliente; hash recalculado A MAO de novo, mesma
+    # formula): a falha real da Bia (timeout, HTTP != 200, `resposta` invalida ou
+    # vazia) deixa de enviar o texto fixo de instabilidade — `AGENT_FALLBACK_REPLY`
+    # saiu — e passa a so mover a conversa para a fila (como antes) e gravar ERROR;
+    # o silencio deliberado (204/205/`ignorar`) segue intacto. Nenhuma referencia as
+    # colunas da V2 — a Familia B.1 continua verde.
     (CONVERSAS_DIR / "app/routers/webhook.py",
-     "2749529a20401ebdf1245a89883061482d6447f6b4eb7bcabd8913a5ca06a905"),
+     "e4d24981b533cad54482e308864e39966e0877de006177fad393991a6f775ced"),
     # HOTFIX desta rodada (R8/R10), aprovado pelo dono; hash recalculado A MAO
     # com a formula de `_sha256_normalizado` acima. CONV-HOTFIX-R10-01 (o
     # read-repair do responsavel deixa de derrubar o inbox quando o banco o

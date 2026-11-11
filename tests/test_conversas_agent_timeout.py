@@ -1,5 +1,5 @@
 """
-CONV-AGENT-01 — timeout da chamada Conversas -> Bia (n8n) e fallback de degradacao.
+CONV-AGENT-01 — timeout da chamada Conversas -> Bia (n8n) e degradacao.
 
 Bug de producao: a Bia e um agente LLM com tools; execucoes de 1m27s e 2m36s
 sao NORMAIS. O Conversas chamava o n8n com `httpx.AsyncClient(timeout=60.0)`,
@@ -7,20 +7,31 @@ desistia da conexao aos 60s e engolia o `TimeoutException` num `logger.warning`.
 O n8n concluia com sucesso depois, `Responder ao Conversas` devolvia JSON
 valido — e o cliente nao recebia absolutamente nada.
 
+BIA-RESILIENCIA-01 (F13) — a degradacao DEIXOU de falar com o cliente. Ate aqui
+toda falha real da Bia (timeout, HTTP != 200, `resposta` invalida ou vazia)
+fazia o Conversas mandar uma frase fixa de instabilidade; o dono proibiu
+qualquer texto com cara de erro chegando ao cliente. Agora a falha NAO envia
+nada, MAS a conversa continua indo para a fila humana (AUDIT-2026-08-WA) e o
+log grava ERROR com o id da conversa. O silencio DELIBERADO da Bia (204 /
+`{"ignorar": true}`) segue como era e e provado em test_conversas_agent_silence.py.
+
 Prova que:
   T. o timeout configurado e `httpx.Timeout(240.0, connect=10.0)` — leitura
      longa, conexao curta — e a semantica vale para o httpx instalado;
   A. resposta que chega DEPOIS de 60s e antes de 240s e aceita e enviada
      (era exatamente o caso 1m27s / 2m36s de producao);
-  X. timeout real (>240s) gera UM unico fallback, enviado e persistido;
-  C. conexao recusada / erro de rede -> UM unico fallback;
-  N. resposta normal -> ZERO fallback;
-  H. HTTP != 200 -> fallback;
-  J. corpo nao-JSON e JSON sem `resposta` (ou vazia) -> fallback;
+  X. timeout real (>240s): NADA vai a Meta, a conversa vai para a fila e o log
+     grava UM ERROR (id da conversa, "nenhuma mensagem", destino na fila);
+  C. conexao recusada / erro de rede -> idem;
+  N. resposta normal -> nenhum efeito de degradacao (sem fila, sem ERROR);
+  H. HTTP != 200 -> idem X;
+  J. corpo nao-JSON e JSON sem `resposta` (ou vazia) -> idem X;
   R. NENHUM retry: exatamente 1 POST ao n8n por chamada, em todos os modos;
-  M. o Message outbound do fallback bate com o texto REALMENTE enviado a Meta;
-  E. estado operacional (is_bot_active/atendente_id/queued_at) intacto;
-  F. se o proprio fallback falhar no envio, fica 'failed' + last_error.
+  S. nenhuma frase fixa de instabilidade: a constante e o texto nao existem mais;
+  E. estado operacional: a conversa entra na fila sem dono novo, a posicao e
+     preservada, preview e unread ficam como estavam (nada foi enviado);
+  F. com a Meta fora do ar a degradacao nem tenta enviar (sem outbound 'failed');
+  nenhuma linha de log da degradacao carrega telefone nem texto do cliente.
 
 n8n e Meta mockados; nenhuma rede, nenhuma credencial real.
 Roda standalone:  python tests/test_conversas_agent_timeout.py
@@ -47,6 +58,8 @@ os.environ["N8N_AGENT_ENABLED"] = "false"
 sys.path.insert(0, str(CONVERSAS_DIR))
 
 import asyncio  # noqa: E402
+import logging  # noqa: E402
+import re  # noqa: E402
 
 import httpx  # noqa: E402
 
@@ -74,7 +87,9 @@ def check(cond, msg):
 
 Base.metadata.create_all(bind=engine)
 
-FALLBACK = wh.AGENT_FALLBACK_REPLY
+# Texto do cliente que cada `run_agent` entrega ao `_forward_to_agent`: marcador unico para
+# provar que nenhuma linha de log o carrega (BIA-RESILIENCIA-01).
+TEXTO_DO_CLIENTE = "quero saber o preco do tour ao Atacama"
 
 
 # ─── Mock da Meta: captura o texto REALMENTE enviado ──────────────────
@@ -211,18 +226,52 @@ def outbound(cid):
         sess.close()
 
 
+class _CapturaLog(logging.Handler):
+    """Guarda (nivel, mensagem) de tudo que chega ao logger raiz."""
+
+    def __init__(self):
+        super().__init__()
+        self.registros = []
+
+    def emit(self, record):
+        self.registros.append((record.levelname, record.getMessage()))
+
+
+# Linhas de log da ULTIMA execucao de `run_agent` (mesmo padrao de `posts`/`post_kwargs`).
+ultimo_log = {"registros": []}
+
+
 def run_agent(cid, mode):
-    """Executa _forward_to_agent no modo dado e devolve (posts, enviados)."""
+    """Executa _forward_to_agent no modo dado e devolve (posts, enviados).
+
+    O log da execucao fica em `ultimo_log["registros"]`."""
     agent_mode["mode"] = mode
     posts["n"] = 0
     before_sent = len(sent_to_meta)
+    captura = _CapturaLog()
+    logging.getLogger().addHandler(captura)
     sess = SessionLocal()
     try:
         conv = sess.query(Conversation).filter(Conversation.id == cid).first()
-        asyncio.run(wh._forward_to_agent(conv, "mensagem do cliente", sess))
+        asyncio.run(wh._forward_to_agent(conv, TEXTO_DO_CLIENTE, sess))
     finally:
         sess.close()
+        logging.getLogger().removeHandler(captura)
+    ultimo_log["registros"] = captura.registros
     return posts["n"], sent_to_meta[before_sent:]
+
+
+def erros_de_degradacao(cid):
+    """ERRORs da ultima execucao que dizem que a Bia falhou NESTA conversa e que
+    nenhuma mensagem foi enviada."""
+    return [m for nivel, m in ultimo_log["registros"]
+            if nivel == "ERROR" and "NENHUMA mensagem" in m and re.search(rf"\b{cid}\b", m)]
+
+
+def log_com_dado_do_cliente(cid):
+    """Linhas da ultima execucao que carregam o telefone ou o texto do cliente."""
+    telefone = get_conv(cid).whatsapp
+    return [m for _, m in ultimo_log["registros"] if telefone in m or TEXTO_DO_CLIENTE in m]
 
 
 # ============ T. Timeout configurado ============
@@ -305,13 +354,14 @@ n_posts, enviados = run_agent(cid, "slow_ok")
 check(n_posts == 1, f"exatamente 1 POST ao n8n (got {n_posts})")
 check([e["message"] for e in enviados] == ["Resposta que demorou 2m36s"],
       f"resposta lenta enviada ao cliente (got {[e['message'] for e in enviados]})")
-check(FALLBACK not in [e["message"] for e in enviados], "NENHUM fallback numa resposta lenta valida")
+check(get_conv(cid).queued_at is None and not erros_de_degradacao(cid),
+      "resposta lenta valida NAO e degradacao: conversa fora da fila e sem ERROR")
 rows = outbound(cid)
 check(len(rows) == 1 and rows[0].content == "Resposta que demorou 2m36s" and rows[0].status == "sent",
       f"persistida como outbound 'sent' (got {[(m.content, m.status) for m in rows]})")
 
 
-# ============ N. Resposta normal -> ZERO fallback ============
+# ============ N. Resposta normal -> nenhum efeito de degradacao ============
 print("\nN — resposta normal")
 
 cid = make_conv()
@@ -319,15 +369,21 @@ n_posts, enviados = run_agent(cid, "ok")
 check(n_posts == 1, f"1 POST (got {n_posts})")
 check([e["message"] for e in enviados] == ["Parte um", "Parte dois"],
       f"duas partes enviadas na ordem (got {[e['message'] for e in enviados]})")
-check(all(FALLBACK != e["message"] for e in enviados), "ZERO mensagens de fallback")
+check(get_conv(cid).queued_at is None and get_conv(cid).is_bot_active is True
+      and not erros_de_degradacao(cid),
+      "resposta normal NAO e degradacao: conversa fora da fila, Bia ligada e sem ERROR")
 rows = outbound(cid)
 check(len(rows) == 2 and all(m.status == "sent" for m in rows), "2 outbound 'sent'")
 check(get_conv(cid).ultimo_msg == "Parte dois", "preview = ultima parte enviada")
 check(get_conv(cid).unread_count == 0, "unread zerado no sucesso")
 
 
-# ============ X / C. Falhas reais -> UM unico fallback ============
-print("\nX/C — timeout, conexao e rede")
+# ============ X / C. Falhas reais -> NADA ao cliente, fila e ERROR ============
+# BIA-RESILIENCIA-01 (F13): ate esta fase cada um destes modos terminava numa frase fixa
+# de instabilidade enviada ao cliente. Agora o cliente nao recebe texto nenhum; quem
+# precisa saber da falha e a equipe — pela fila humana (a conversa continua indo para la,
+# como em AUDIT-2026-08-WA) e pelo log ERROR.
+print("\nX/C — timeout, conexao, rede, HTTP != 200 e corpo invalido")
 
 FAIL_MODES = [
     ("timeout", "timeout de LEITURA (>240s)"),
@@ -343,35 +399,34 @@ FAIL_MODES = [
 for mode, rotulo in FAIL_MODES:
     cid = make_conv()
     n_posts, enviados = run_agent(cid, mode)
-    msgs = [e["message"] for e in enviados]
     rows = outbound(cid)
+    after = get_conv(cid)
+    erros = erros_de_degradacao(cid)
     check(n_posts == 1, f"{rotulo}: exatamente 1 POST — nenhum retry (got {n_posts})")
-    check(msgs == [FALLBACK], f"{rotulo}: UMA mensagem, o fallback (got {msgs})")
-    check(len(rows) == 1 and rows[0].content == FALLBACK and rows[0].status == "sent",
-          f"{rotulo}: 1 outbound 'sent' com o texto do fallback (got {[(m.content[:20], m.status) for m in rows]})")
+    check(enviados == [],
+          f"{rotulo}: NADA vai a Meta — nenhum texto de erro ao cliente (got {enviados})")
+    check(rows == [],
+          f"{rotulo}: nenhuma outbound persistida (got {[(m.content[:20], m.status) for m in rows]})")
+    check(after.queued_at is not None and after.is_bot_active is False,
+          f"{rotulo}: a conversa continua indo para a fila humana "
+          f"(queued_at={after.queued_at!r}, is_bot_active={after.is_bot_active!r})")
+    check(len(erros) == 1 and "FILA" in erros[0],
+          f"{rotulo}: UM log ERROR com o id da conversa, 'NENHUMA mensagem' e o destino "
+          f"na fila (got {erros})")
+    check(log_com_dado_do_cliente(cid) == [],
+          f"{rotulo}: nenhuma linha de log carrega telefone nem texto do cliente "
+          f"(got {log_com_dado_do_cliente(cid)})")
 
 
-# ============ M. Message.content == o que foi enviado ============
-print("\nM — historico bate com o que a Meta recebeu")
+# ============ S. Nenhuma frase fixa de instabilidade ============
+print("\nS — a frase fixa de instabilidade nao existe mais")
 
-cid = make_conv()
-_, enviados = run_agent(cid, "timeout")
-rows = outbound(cid)
-check(rows[0].content == enviados[0]["message"],
-      "Message.content e identico ao texto entregue a Meta")
-check(rows[0].msg_type == "text" and rows[0].direction == "outbound",
-      "fallback persistido como outbound de texto, igual a qualquer resposta")
-check(enviados[0]["to"] == get_conv(cid).whatsapp, "enviado para o numero da propria conversa")
-
-
-# ============ Fallback nunca expoe erro tecnico ============
-print("\nCONTEUDO — fallback generico")
-
-for termo in ("timeout", "n8n", "erro", "http", "exception", "traceback", "240"):
-    check(termo not in FALLBACK.lower(), f"fallback nao menciona {termo!r}")
-check(FALLBACK == ("Tive uma instabilidade para processar sua mensagem agora. "
-                   "Pode me enviar novamente em alguns instantes? \U0001F642"),
-      "texto do fallback e exatamente o acordado")
+check(not hasattr(wh, "AGENT_FALLBACK_REPLY"), "a constante AGENT_FALLBACK_REPLY saiu do webhook")
+check(not [n for n, v in vars(wh).items() if isinstance(v, str) and "instabilidade" in v.lower()],
+      "nenhuma constante de texto do webhook fala em instabilidade")
+check("AGENT_FALLBACK_REPLY" not in src and "Tive uma instabilidade" not in src
+      and "Pode me enviar novamente" not in src,
+      "nem a constante nem a frase aparecem no fonte do webhook")
 
 
 # ============ E. Estado operacional intacto ============
@@ -382,7 +437,7 @@ before = get_conv(cid)
 b_bot, b_atend, b_queue, b_status = (
     before.is_bot_active, before.atendente_id, before.queued_at, before.status,
 )
-run_agent(cid, "timeout")
+_, enviados = run_agent(cid, "timeout")
 after = get_conv(cid)
 # AUDIT-2026-08-WA — REGRA INVERTIDA, de proposito.
 #
@@ -398,6 +453,11 @@ after = get_conv(cid)
 # escreveu e nao foi atendido pela automacao precisa alcancar uma pessoa. O
 # custo (a Bia para de responder essa conversa) e reversivel pelo proprio
 # atendente, que pode religar o bot no painel.
+#
+# BIA-RESILIENCIA-01 (F13): o cliente deixou de receber o texto de instabilidade,
+# mas a regra acima FICA — a fila e o que alcanca quem ficou sem resposta. Como
+# nada e enviado, preview e unread nao mudam: a equipe continua vendo a mensagem
+# do cliente como nao lida.
 check(after.is_bot_active is False,
       "AUDIT-2026-08-WA: falha da Bia DESLIGA o bot (conversa vai para humano)")
 check(after.atendente_id == b_atend,
@@ -405,10 +465,13 @@ check(after.atendente_id == b_atend,
 check(after.queued_at is not None,
       "AUDIT-2026-08-WA: conversa entra na FILA DE ESPERA (nao fica invisivel)")
 check(after.primeira_resposta_humana_at is None,
-      "continua aguardando humano — o fallback da Bia nao e atendimento")
+      "continua aguardando humano — a falha da Bia nao e atendimento")
 check(after.status == b_status, "status da conversa NAO muda")
-check(after.ultimo_msg == FALLBACK, "preview reflete o fallback, que o cliente recebeu")
-check(after.unread_count == 0, "unread zerado — houve outbound entregue")
+check(enviados == [], f"nada foi enviado ao cliente (got {enviados})")
+check(after.ultimo_msg == "preview antigo",
+      "BIA-RESILIENCIA-01: preview intacto — nada foi enviado ao cliente")
+check(after.unread_count == 7,
+      "BIA-RESILIENCIA-01: unread NAO zerado — ninguem respondeu, a mensagem segue nao lida")
 
 # Idempotencia: uma segunda falha nao empurra a conversa para o fim da fila.
 fila_1 = after.queued_at
@@ -418,20 +481,21 @@ check(after2.queued_at == fila_1,
       "AUDIT-2026-08-WA: falha repetida PRESERVA a posicao na fila (FIFO intacto)")
 
 
-# ============ F. Fallback que falha no envio ============
-print("\nF — o proprio fallback falhando na Meta")
+# ============ F. Meta fora do ar: a degradacao nem tenta enviar ============
+# BIA-RESILIENCIA-01 (F13): antes o fallback podia falhar na Meta e ficar 'failed' +
+# last_error no historico. Sem fallback nao ha envio que falhar: a Meta nem e chamada.
+print("\nF — Meta fora do ar durante uma falha da Bia")
 
 meta_mode["fail"] = True
 cid = make_conv(unread_count=4, ultimo_msg="preview antigo")
 n_posts, enviados = run_agent(cid, "timeout")
-rows = outbound(cid)
-check(n_posts == 1, "ainda 1 POST — falha da Meta nao provoca retry no n8n")
-check(len(rows) == 1 and rows[0].content == FALLBACK, "fallback persistido mesmo falhando")
-check(rows[0].status == "failed", f"status 'failed', nao 'sent' (got {rows[0].status})")
-check(bool(rows[0].last_error), f"last_error preenchido (got {rows[0].last_error!r})")
+check(n_posts == 1, "ainda 1 POST — nenhum retry no n8n")
+check(enviados == [], f"a Meta nem e chamada na degradacao (got {enviados})")
+check(outbound(cid) == [], f"nenhuma outbound 'failed' no historico (got {outbound(cid)})")
 after = get_conv(cid)
-check(after.ultimo_msg == "preview antigo", "preview NAO sobrescrito quando o fallback falha")
-check(after.unread_count == 4, "unread NAO zerado quando o fallback falha")
+check(after.ultimo_msg == "preview antigo" and after.unread_count == 4,
+      "preview e unread intactos")
+check(after.queued_at is not None, "e a conversa entra na fila do mesmo jeito")
 meta_mode["fail"] = False
 
 
@@ -511,7 +575,7 @@ async def _humano_assume(payload):
 
 
 agent_probe["fn"] = _humano_assume
-run_agent(cid, "timeout")  # degradado: e o ramo que mexe no estado operacional
+_, enviados = run_agent(cid, "timeout")  # degradado: e o ramo que mexe no estado operacional
 agent_probe["fn"] = None
 
 depois = get_conv(cid)
@@ -520,6 +584,12 @@ check(depois.primeira_resposta_humana_at is not None,
 check(depois.queued_at is None,
       f"conversa JA atendida por um humano NAO volta para a fila — a decisao usa "
       f"o estado de depois do await, nao o de antes (got {depois.queued_at!r})")
+# BIA-RESILIENCIA-01 (F13): sem fila para fazer, a falha tambem nao fala com o cliente —
+# antes, este era o caso em que o texto de instabilidade saia para quem um humano ja atendia.
+erros = erros_de_degradacao(cid)
+check(enviados == [], f"e NADA e enviado ao cliente que o humano ja atendia (got {enviados})")
+check(len(erros) == 1 and "NAO movida" in erros[0],
+      f"o ERROR diz que a conversa NAO foi movida para a fila (got {erros})")
 
 
 # ============ L. AUDIT-2026-08-WF2 (D2) — lote em voo ============

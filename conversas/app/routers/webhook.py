@@ -49,14 +49,6 @@ logger = logging.getLogger(__name__)
 #   read=240s   -> o agente tem folga para raciocinar e chamar suas tools
 AGENT_TIMEOUT = httpx.Timeout(240.0, connect=10.0)
 
-# Resposta unica de degradacao. NAO e uma resposta da Bia: e o que o cliente
-# recebe quando nao foi possivel obter resposta alguma do agente. Texto
-# generico de proposito — erro tecnico nunca chega ao cliente.
-AGENT_FALLBACK_REPLY = (
-    "Tive uma instabilidade para processar sua mensagem agora. "
-    "Pode me enviar novamente em alguns instantes? 🙂"
-)
-
 
 # AUDIT-2026-08-W1D (F1) — quais erros significam "Meta, tente de novo".
 #
@@ -1054,11 +1046,12 @@ async def _debounce_then_forward(conversation_id: int, cutoff=None):
         # consulta. Sem ponto de suspensao entre as duas, nenhum outro lote pode
         # ver estas mensagens como pendentes.
         #
-        # ANTES da chamada, e nao depois, de proposito: se a chamada falhar, o
-        # cliente recebe o fallback e a conversa vai para a fila humana — mandar
-        # as MESMAS mensagens de novo no lote seguinte seria a duplicacao que
-        # este piso existe para impedir, e o n8n pode ter executado a Bia inteira
-        # mesmo quando nos desistimos da conexao (`responseMode: responseNode`).
+        # ANTES da chamada, e nao depois, de proposito: se a chamada falhar, a
+        # conversa vai para a fila humana (e o cliente nao recebe texto algum —
+        # BIA-RESILIENCIA-01) — mandar as MESMAS mensagens de novo no lote
+        # seguinte seria a duplicacao que este piso existe para impedir, e o n8n
+        # pode ter executado a Bia inteira mesmo quando nos desistimos da conexao
+        # (`responseMode: responseNode`).
         _agent_delivered_until[conversation_id] = pending_msgs[-1].created_at
 
         # Combine all pending messages into one text
@@ -1141,14 +1134,19 @@ async def _fetch_agent_parts(agent_url: str, payload: dict, conversation_id):
 
       partes nao vazio        -> responder ao cliente com essas partes
       ([], silencio=True)     -> a Bia DECIDIU nao responder. Nao mandar nada,
-                                 nao logar erro.
-      ([], silencio=False)    -> a Bia nao CONSEGUIU responder. Fallback.
+                                 nao logar erro, nao mexer na conversa.
+      ([], silencio=False)    -> a Bia nao CONSEGUIU responder. Degradacao:
+                                 tambem nada ao cliente (BIA-RESILIENCIA-01),
+                                 mas a conversa vai para a fila humana e o log
+                                 grava ERROR — quem decide isso e o chamador.
 
     O workflow atual da Bia tem um portao para mensagem composta so de emoji
     (node `Ignorar mensagem`), que responde 204 sem corpo. Enquanto todo
-    nao-200 era degradacao, um cliente que mandasse um polegar pra cima
-    recebia "Tive uma instabilidade para processar sua mensagem agora" — e cada
-    reacao gravava uma linha de ERRO no log de um evento perfeitamente normal.
+    nao-200 era degradacao, um cliente que mandasse um polegar pra cima era
+    tratado como falha: recebia o aviso de instabilidade e cada reacao gravava
+    uma linha de ERRO no log de um evento perfeitamente normal. Hoje a
+    degradacao nao escreve ao cliente, mas ainda poe a conversa na fila humana
+    — por isso a distincao entre silencio e falha continua valendo.
 
     Tambem aceita `200 {"ignorar": true}` como silencio, para o caso de o
     workflow preferir responder 200 — assim a correcao nao depende de qual das
@@ -1220,10 +1218,13 @@ async def _forward_to_agent(conversation: Conversation, message_text: str, db: S
     back to the customer via WhatsApp.
 
     CONV-AGENT-01: obter a resposta e ENVIAR a resposta sao passos separados.
-    Se a Bia nao responder, `partes` vira uma unica mensagem generica de
-    degradacao — e o MESMO laco de envio/persistencia roda, entao o fallback
-    chega a Meta e ao historico exatamente como uma resposta normal chegaria.
-    Nao existe caminho em que o cliente escreve e nao recebe nada.
+
+    BIA-RESILIENCIA-01 (F13): se a Bia nao responder (timeout, HTTP != 200,
+    `resposta` invalida ou vazia) NADA e enviado ao cliente — nenhum texto fixo
+    de instabilidade, nem outbound no historico. A conversa vai para a fila
+    humana (quem precisa ser alcancado e a equipe) e o log grava ERROR com o id
+    da conversa. O silencio DELIBERADO da Bia (204/205 ou `{"ignorar": true}`)
+    nao muda nada: sem envio, sem fila, sem ERROR.
     """
     # AUDIT-2026-08-W1D (F8) — historico LIMITADO e so com o que o cliente viu.
     #
@@ -1286,25 +1287,20 @@ async def _forward_to_agent(conversation: Conversation, message_text: str, db: S
     partes, silencio = await _fetch_agent_parts(agent_url, payload, conversation_id)
 
     # AUDIT-2026-08-F2: silencio DELIBERADO da Bia (portao de emoji) nao e
-    # degradacao. Sai daqui sem enviar nada e sem marcar falha — mandar o
-    # fallback aqui era responder "tive uma instabilidade" a quem so reagiu com
-    # um emoji.
+    # degradacao. Sai daqui sem enviar nada e sem marcar falha — tratar como
+    # falha poria a conversa na fila humana e gravaria ERROR por um evento
+    # perfeitamente normal (o cliente que so reagiu com um emoji).
     if silencio:
         return
-
-    # Degradado = a Bia nao respondeu. UMA mensagem generica, montada aqui e nao
-    # pedida ao n8n de novo: fallback nunca dispara uma segunda execucao da Bia.
-    degraded = not partes
-    if degraded:
-        partes = [AGENT_FALLBACK_REPLY]
 
     # AUDIT-2026-08-WF2 (D1) — RECARREGA depois da espera, e usa o que voltou.
     #
     # Passaram-se ate 4 minutos com a sessao fechada: um atendente pode ter
     # assumido, respondido ou encerrado a conversa. O objeto lido antes do await
     # esta DETACHED e com valores velhos; escrever por cima dele aplicaria
-    # decisao vencida — em especial no ramo `degraded`, que decide pela
-    # `primeira_resposta_humana_at` se a conversa volta para a fila de espera.
+    # decisao vencida — em especial no ramo de falha da Bia (`not partes`), que
+    # decide pela `primeira_resposta_humana_at` se a conversa volta para a fila
+    # de espera.
     conversation = db.query(Conversation).filter(
         Conversation.id == conversation_id
     ).first()
@@ -1321,18 +1317,71 @@ async def _forward_to_agent(conversation: Conversation, message_text: str, db: S
     # "Desativar Bot" (ou assumir a conversa) enquanto a chamada ao agente esta em
     # voo — e ela dura ate AGENT_TIMEOUT.read (240s). A resposta que volta depois
     # disso pertence a uma decisao vencida: envia-la seria a Bia atropelando a
-    # humana, e o fallback degradado idem. Descarta TUDO, sem tocar em nenhum
-    # campo e sem commit — o que a vendedora decidiu vale.
+    # humana, e a falha degradada idem (ela poria a conversa na fila por cima da
+    # decisao da vendedora). Descarta TUDO, sem tocar em nenhum campo e sem
+    # commit — o que a vendedora decidiu vale.
     #
     # A mesma regra vale quando a conversa foi ENCERRADA durante a espera: encerrar nao
-    # mexe em `is_bot_active`, entao a Bia ainda parece ligada, mas responder (ou mandar o
-    # fallback, que ainda poria a conversa na fila) num atendimento fechado e falar por cima
+    # mexe em `is_bot_active`, entao a Bia ainda parece ligada, mas responder (ou tratar a
+    # falha, que ainda poria a conversa na fila) num atendimento fechado e falar por cima
     # da decisao de quem o encerrou.
     if not conversation.is_bot_active or conversation.status == "encerrada":
         motivo = "Bia desligada" if not conversation.is_bot_active else "Conversa encerrada"
         logger.info(
             f"{motivo} durante a chamada ao agente na conversa {conversation_id}: "
             f"resposta descartada"
+        )
+        return
+
+    # BIA-RESILIENCIA-01 (F13) — FALHA DA BIA: NADA vai ao cliente, a conversa vai
+    # para a fila.
+    #
+    # `partes` vazio a esta altura e falha real — timeout, HTTP != 200, corpo
+    # invalido ou `resposta` vazia (o silencio deliberado ja saiu acima). Ate aqui o
+    # Conversas respondia com uma frase fixa de instabilidade; o dono proibiu
+    # qualquer texto com cara de erro chegando ao cliente. Agora nada e enviado e
+    # nenhuma outbound e gravada: quem alcanca o cliente e um humano, pela fila
+    # abaixo, avisado pelo ERROR no log. Preview e unread tambem ficam como estao —
+    # ninguem respondeu, entao a mensagem do cliente segue como nao lida.
+    #
+    # AUDIT-2026-08-WA — a falha da Bia manda a conversa para a fila.
+    #
+    # Ate aqui esta funcao nao tocava estado operacional em hipotese alguma,
+    # com a justificativa de que "uma falha da Bia nao move a conversa de
+    # fila". O efeito real era o oposto do pretendido: a conversa ficava em
+    # ATENDIMENTOS BIA com `is_bot_active=True` e NENHUM humano a via. O
+    # cliente escrevia, recebia o aviso de instabilidade pedindo os dados de
+    # novo, escrevia de novo, e o ciclo se repetia — o "loop do repita sua
+    # mensagem" que a operacao relatou.
+    #
+    # Falha da Bia significa que o agente falhou ou devolveu saida bloqueada. Um
+    # cliente sem resposta da automacao PRECISA alcancar um humano, e a fila e
+    # exatamente o lugar de quem espera por um. `keep_queue_position=True`
+    # torna isto idempotente: falhas repetidas nao empurram a conversa para o
+    # fim da fila.
+    #
+    # Nao atribuimos atendente NOVO aqui de proposito: isto e uma excecao, nao um
+    # handoff de triagem concluida. Sem dono, ela entra na fila sem dono e
+    # qualquer atendente pode assumir.
+    # CONV-BIA-FILA-01: quem JA era dono continua. Com a Bia ligada na fila a
+    # conversa pode ja ter atendente, e passar `None` aqui o zeraria por causa de
+    # uma falha da automacao.
+    #
+    # Conversa que um humano JA atendeu (`primeira_resposta_humana_at`) nao volta
+    # para a fila: nesse caso so o ERROR registra a falha.
+    if not partes:
+        na_fila = not conversation.primeira_resposta_humana_at
+        if na_fila:
+            aplicar_estado_humano(conversation, conversation.atendente_id, keep_queue_position=True)
+            db.commit()
+        destino = (
+            "conversa movida para a FILA DE ESPERA humana (bot desligado)" if na_fila
+            else "conversa NAO movida para a fila (ja houve resposta humana)"
+        )
+        # Nunca telefone nem texto do cliente: so o id da conversa.
+        logger.error(
+            f"Bia degradada na conversa {conversation_id} — NENHUMA mensagem enviada "
+            f"ao cliente; {destino}"
         )
         return
 
@@ -1363,50 +1412,6 @@ async def _forward_to_agent(conversation: Conversation, message_text: str, db: S
         conversation.ultimo_msg = last_ok_part[:200]
         conversation.unread_count = 0
 
-    # AUDIT-2026-08-WA — falha DEGRADADA da Bia manda a conversa para a fila.
-    #
-    # Ate aqui esta funcao nao tocava estado operacional em hipotese alguma,
-    # com a justificativa de que "uma falha da Bia nao move a conversa de
-    # fila". O efeito real era o oposto do pretendido: a conversa ficava em
-    # ATENDIMENTOS BIA com `is_bot_active=True` e NENHUM humano a via. O
-    # cliente escrevia, recebia um fallback pedindo os dados de novo, escrevia
-    # de novo, e o ciclo se repetia — o "loop do repita sua mensagem" que a
-    # operacao relatou.
-    #
-    # `degraded` significa que o agente falhou ou devolveu saida bloqueada. Um
-    # cliente sem resposta da automacao PRECISA alcancar um humano, e a fila e
-    # exatamente o lugar de quem espera por um. `keep_queue_position=True`
-    # torna isto idempotente: falhas repetidas nao empurram a conversa para o
-    # fim da fila.
-    #
-    # Nao atribuimos atendente NOVO aqui de proposito: isto e uma excecao, nao um
-    # handoff de triagem concluida. Sem dono, ela entra na fila sem dono e
-    # qualquer atendente pode assumir.
-    # CONV-BIA-FILA-01: quem JA era dono continua. Com a Bia ligada na fila a
-    # conversa pode ja ter atendente, e passar `None` aqui o zeraria por causa de
-    # uma falha da automacao.
-    if degraded and not conversation.primeira_resposta_humana_at:
-        aplicar_estado_humano(conversation, conversation.atendente_id, keep_queue_position=True)
-        logger.warning(
-            f"Bia degradada na conversa {conversation.id} — conversa movida "
-            f"para a FILA DE ESPERA humana (bot desligado)"
-        )
-
     db.commit()
 
-    # O fallback tambem pode falhar no envio (Meta fora, credencial ruim). Ele ja
-    # fica persistido como 'failed' + last_error por record_outbound_message; o
-    # log em nivel ERROR marca o unico caso que exige intervencao humana — o
-    # cliente escreveu e nao recebeu nada.
-    if degraded and last_ok_part is None:
-        logger.error(
-            f"Fallback da Bia NAO foi entregue para {conversation.whatsapp} "
-            f"(conversa {conversation.id}) — cliente sem resposta"
-        )
-    elif degraded:
-        logger.warning(
-            f"Fallback da Bia enviado para {conversation.whatsapp} "
-            f"(conversa {conversation.id})"
-        )
-    else:
-        logger.info(f"Resposta da Bia ({len(partes)} msgs) para {conversation.whatsapp}")
+    logger.info(f"Resposta da Bia ({len(partes)} msgs) para {conversation.whatsapp}")

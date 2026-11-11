@@ -10,18 +10,18 @@ E a falha degradada zerava o `atendente_id` de uma conversa ja atribuida.
 Prova que:
   1. a Bia desligada DURANTE a chamada descarta a resposta: nada vai a Meta,
      nada e persistido, nenhum campo operacional muda;
-  2. o mesmo vale para a resposta DEGRADADA — nem o fallback sai, e o estado
-     nao e tocado (a conversa nao entra na fila por causa de uma resposta que
-     ja nao importa);
+  2. o mesmo vale para a resposta DEGRADADA — o estado nao e tocado (a conversa
+     nao entra na fila por causa de uma resposta que ja nao importa);
   3. controle: com a Bia ligada, as partes sao enviadas e persistidas;
   4. degradado com a Bia ligada e a conversa na fila COM atendente: o atendente
-     e a posicao na fila sao preservados, e a Bia e desligada (D2);
+     e a posicao na fila sao preservados, a Bia e desligada (D2) e NADA e
+     enviado ao cliente (BIA-RESILIENCIA-01 / F13: sem frase fixa de instabilidade);
   5. o payload enviado ao agente carrega `na_fila_humana` (True com `queued_at`,
      False sem);
   6. o mesmo descarte vale pelo caminho real do debounce;
   7. o descarte vale tambem quando a conversa e ENCERRADA (por outra sessao) durante a
-     chamada — nem a resposta nem o fallback saem, nenhum campo muda — e o pre-check do
-     debounce nem chama o agente para uma conversa ja encerrada.
+     chamada — a resposta nao sai, a falha nao poe a conversa na fila, nenhum campo
+     muda — e o pre-check do debounce nem chama o agente para uma conversa ja encerrada.
 
 Os testes que passam pelo debounce (6 e o pre-check de 7) conferem TAMBEM a linha INFO do
 descarte/skip e a AUSENCIA de log ERROR: `_debounce_then_forward` engole qualquer excecao num
@@ -81,7 +81,6 @@ def check(cond, msg):
 
 Base.metadata.create_all(bind=engine)
 
-FALLBACK = wh.AGENT_FALLBACK_REPLY
 PARTES = ["Parte um", "Parte dois"]
 ATENDENTE = 7                                      # users.id: coluna sem FK
 ENTROU_NA_FILA = datetime.now(tz.utc) - timedelta(minutes=10)
@@ -277,7 +276,7 @@ check(len(descartes) == 1 and re.search(rf"\b{cid}\b", descartes[0]) is not None
 
 
 # =====================================================================
-# 2. O mesmo com resposta DEGRADADA -> nem o fallback sai
+# 2. O mesmo com resposta DEGRADADA -> o estado nao e tocado
 # =====================================================================
 print("\n2 — resposta degradada com a Bia desligada no meio: nada enviado, nada alterado")
 
@@ -285,7 +284,7 @@ cid = _conversa(bia=True, atendente_id=None, queued_at=None)
 chamadas, textos = _roda(cid, durante=_vendedora_desliga_bia, resultado=([], False))
 est = _estado(cid)
 check(chamadas == 1, f"o agente FOI chamado (got {chamadas})")
-check(textos == [], f"nem o FALLBACK vai ao cliente (got {textos})")
+check(textos == [], f"nada vai ao cliente (got {textos})")
 check(_outbound(cid) == [], f"nenhuma outbound persistida (got {_outbound(cid)})")
 check(est["queued_at"] is None,
       f"o ramo degradado NAO rodou: a conversa nao entrou na fila (got {est['queued_at']})")
@@ -321,20 +320,24 @@ print("\n4 — falha degradada preserva o atendente e a posicao na fila")
 cid = _conversa(bia=True, atendente_id=ATENDENTE, queued_at=ENTROU_NA_FILA)
 chamadas, textos = _roda(cid, resultado=([], False))
 est = _estado(cid)
-check(textos == [FALLBACK], f"o fallback vai ao cliente, uma vez (got {textos})")
-check(_outbound(cid) == [(FALLBACK, "sent")], f"e e persistido (got {_outbound(cid)})")
+# BIA-RESILIENCIA-01 (F13): antes o cliente recebia aqui a frase fixa de instabilidade.
+check(textos == [], f"NADA vai ao cliente na falha degradada — sem frase fixa de erro (got {textos})")
+check(_outbound(cid) == [], f"e nada e persistido (got {_outbound(cid)})")
 check(est["atendente"] == ATENDENTE,
       f"o atendente atual e PRESERVADO — nao vira None (got {est['atendente']})")
 check(est["bia"] is False, "a falha degradada continua DESLIGANDO a Bia (evita o loop do 'repita')")
 check(est["queued_at"] == ENTROU_NA_FILA,
       f"a posicao na fila e preservada (got {est['queued_at']})")
+check(est["ultimo_msg"] == "preview antigo" and est["unread"] == 3,
+      f"preview e unread intactos: ninguem respondeu (got {est['ultimo_msg']!r}, {est['unread']})")
 
 # Controle do comportamento antigo: sem dono e sem fila, a falha manda para a fila SEM dono.
 cid = _conversa(bia=True, atendente_id=None, queued_at=None)
-_roda(cid, resultado=([], False))
+chamadas, textos = _roda(cid, resultado=([], False))
 est = _estado(cid)
 check(est["bia"] is False and est["queued_at"] is not None and est["atendente"] is None,
       f"sem dono: entra na fila sem dono e a Bia desliga (got {est})")
+check(textos == [], f"e tambem sem texto ao cliente (got {textos})")
 
 
 # =====================================================================
@@ -423,11 +426,11 @@ descartes = [m for nivel, m in captura.registros if nivel == "INFO" and "descart
 check(len(descartes) == 1 and re.search(rf"\b{cid}\b", descartes[0]) is not None,
       f"o descarte e registrado em INFO com o id da conversa (got {captura.registros!r})")
 
-# resposta DEGRADADA: nem o fallback sai, e o ramo que manda a conversa para a fila nao roda
+# resposta DEGRADADA: nada sai, e o ramo que manda a conversa para a fila nao roda
 cid = _conversa(bia=True, atendente_id=None, queued_at=None)
 chamadas, textos = _roda(cid, durante=_encerra_conversa, resultado=([], False))
 est = _estado(cid)
-check(textos == [], f"nem o FALLBACK vai ao cliente de uma conversa encerrada (got {textos})")
+check(textos == [], f"nada vai ao cliente de uma conversa encerrada (got {textos})")
 check(_outbound(cid) == [], f"nenhuma outbound persistida (got {_outbound(cid)})")
 check(est["status"] == "encerrada" and est["bia"] is True and est["queued_at"] is None
       and est["atendente"] is None,
