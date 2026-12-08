@@ -443,13 +443,105 @@ async def sync_responsavel_to_crm(
         return False
 
 
+def _normalizar_nome(valor) -> str:
+    """
+    Nome de funil/etapa comparavel: NFC, `_` vira espaco, espacos colapsados, minusculas.
+
+    EXP27-01: extraida de `auto_create_lead_in_crm` — criar o lead e rotear a
+    expedicao resolvem funil e etapa pela MESMA regra.
+    """
+    # NFC como no CRM: mesmo nome visivel, bytes diferentes, sem isto
+    # nao casa. Ver app/services/lead_creation.py:_normalizar.
+    texto = unicodedata.normalize("NFC", str(valor or ""))
+    return " ".join(texto.replace("_", " ").split()).lower()
+
+
+def _funis_ativos_com_nome(db: Session, nome: str) -> list:
+    """
+    Funis ATIVOS cujo nome, normalizado, e igual ao de `nome`: zero, um ou mais
+    de um (quem chama decide o que fazer com zero e com ambiguidade).
+
+    A normalizacao roda em Python, nao em SQL (ver o comentario de
+    `auto_create_lead_in_crm`).
+    """
+    alvo_nome = _normalizar_nome(nome)
+    ativos = db.execute(
+        text("SELECT id, nome, etapas FROM funnels WHERE is_active = true")
+    ).fetchall()
+    return [f for f in ativos if _normalizar_nome(f.nome) == alvo_nome]
+
+
+def _etapa_inicial(funnel_id, etapas) -> str:
+    """
+    Etapa onde o lead entra num funil: a que casa com DEFAULT_ETAPA_NOME e, na
+    falta dela, a primeira. EXP27-01: extraida de `auto_create_lead_in_crm`,
+    sem mudar o comportamento nem os logs.
+    """
+    # AUDIT-2026-08-WF2 — a etapa deixou de ser `stages[0]`.
+    #
+    # "Primeira etapa" nao e conceito do negocio: e a ordem em que
+    # alguem arrastou os cartoes na tela de configuracao do funil.
+    # Reordenar mudava, sem aviso, onde todo lead novo nasce. Agora
+    # procura a etapa cujo `id` OU `nome` casa com DEFAULT_ETAPA_NOME
+    # ("Sem Contato" por default), normalizando `_` e espaco — porque o
+    # `etapa_id` real de producao pode ser `sem_contato` ou
+    # `Sem Contato` e este repositorio nao tem como saber qual dos dois
+    # (nada aqui cria funil). Mesma regra de
+    # app/services/lead_creation.py:resolver_etapa_inicial.
+    import json
+    stages = etapas if isinstance(etapas, list) else json.loads(etapas)
+    # AUDIT-2026-08-WF2 (revisao) — `id` tem precedencia sobre `nome`,
+    # e empate desempata pelo proprio id, NUNCA pela posicao na lista.
+    # Mesma regra de app/services/lead_creation.py:_casar_etapa: sem
+    # isto, reordenar as etapas na tela de configuracao do funil mudava
+    # onde o lead nasce. Etapa sem `id` e descartada — casava por
+    # `nome` e devolvia None como etapa.
+    stages = [e for e in stages if isinstance(e, dict) and e.get("id")]
+    alvo_etapa = _normalizar_nome(os.getenv("DEFAULT_ETAPA_NOME", "Sem Contato"))
+    casam = [e for e in stages if _normalizar_nome(e["id"]) == alvo_etapa]
+    if not casam:
+        casam = [e for e in stages if _normalizar_nome(e.get("nome")) == alvo_etapa]
+    first_stage_id = None
+    if len(casam) == 1:
+        first_stage_id = casam[0]["id"]
+    elif casam:
+        first_stage_id = min(e["id"] for e in casam)
+        logger.warning(
+            "Funil #%s: %s etapas casam com %r (ids %s). Usando %r, "
+            "escolhida pelo id e nao pela posicao — funil ambiguo.",
+            funnel_id, len(casam), alvo_etapa,
+            sorted(e["id"] for e in casam), first_stage_id,
+        )
+    if first_stage_id is None:
+        if stages:
+            first_stage_id = stages[0]["id"]
+            logger.warning(
+                "Funil #%s nao tem etapa %r — usando a primeira (%r). A "
+                "posicao na lista nao e contrato de negocio.",
+                funnel_id, os.getenv("DEFAULT_ETAPA_NOME", "Sem Contato"),
+                first_stage_id,
+            )
+        else:
+            first_stage_id = "nova_oportunidade"
+            logger.warning(
+                "Funil #%s esta sem etapas utilizaveis — usando %r.",
+                funnel_id, first_stage_id,
+            )
+    return first_stage_id
+
+
 async def auto_create_lead_in_crm(
-    whatsapp: str, nome: str, db: Session
+    whatsapp: str, nome: str, db: Session, funnel_nome: Optional[str] = None
 ) -> Optional[dict]:
     """
     Create a new lead in the CRM, add to the first active funnel
     (stage 'nova_oportunidade'), and apply the 'WhatsApp' tag.
     Returns the created lead data dict, or None on failure.
+
+    EXP27-01: com `funnel_nome`, o lead nasce NESSE funil (resolvido pelo nome
+    normalizado), ignorando DEFAULT_FUNNEL_ID e DEFAULT_FUNNEL_NOME. Funil
+    inexistente ou ambiguo segue o caminho de sempre: lead criado SEM funil,
+    com ERROR no log. Sem `funnel_nome`, nada muda.
     """
     try:
         # 1. Create the lead
@@ -494,15 +586,9 @@ async def auto_create_lead_in_crm(
         #    Le as envs DIRETO com os.getenv, nao via conversas/app/config.py:
         #    este modulo e do Conversas, que tem o proprio config, e as tres
         #    variaveis sao do dominio do CRM (app/config.py). O valor e o mesmo.
-        def _norm(valor):
-            # NFC como no CRM: mesmo nome visivel, bytes diferentes, sem isto
-            # nao casa. Ver app/services/lead_creation.py:_normalizar.
-            texto = unicodedata.normalize("NFC", str(valor or ""))
-            return " ".join(texto.replace("_", " ").split()).lower()
-
         funnel_row = None
         default_funnel_id_raw = os.getenv("DEFAULT_FUNNEL_ID", "").strip()
-        if default_funnel_id_raw.isdigit():
+        if not funnel_nome and default_funnel_id_raw.isdigit():
             funnel_row = db.execute(
                 text(
                     "SELECT id, nome, etapas FROM funnels "
@@ -519,18 +605,17 @@ async def auto_create_lead_in_crm(
                     default_funnel_id_raw, lead_id,
                 )
         else:
-            alvo_nome = _norm(os.getenv("DEFAULT_FUNNEL_NOME", "Vendas: Principal"))
-            ativos = db.execute(
-                text("SELECT id, nome, etapas FROM funnels WHERE is_active = true")
-            ).fetchall()
-            candidatos = [f for f in ativos if _norm(f.nome) == alvo_nome]
+            nome_do_funil = funnel_nome or os.getenv("DEFAULT_FUNNEL_NOME", "Vendas: Principal")
+            candidatos = _funis_ativos_com_nome(db, nome_do_funil)
             if len(candidatos) == 1:
                 funnel_row = candidatos[0]
             elif not candidatos:
                 logger.error(
                     "Nenhum funil ATIVO chamado %r. O lead %s sera criado SEM "
-                    "funil — configure DEFAULT_FUNNEL_ID ou DEFAULT_FUNNEL_NOME.",
-                    os.getenv("DEFAULT_FUNNEL_NOME", "Vendas: Principal"), lead_id,
+                    "funil — %s.",
+                    nome_do_funil, lead_id,
+                    "crie ou reative esse funil no CRM" if funnel_nome
+                    else "configure DEFAULT_FUNNEL_ID ou DEFAULT_FUNNEL_NOME",
                 )
             else:
                 logger.error(
@@ -542,58 +627,7 @@ async def auto_create_lead_in_crm(
 
         if funnel_row:
             funnel_id = funnel_row.id
-            etapas = funnel_row.etapas
-
-            # AUDIT-2026-08-WF2 — a etapa deixou de ser `stages[0]`.
-            #
-            # "Primeira etapa" nao e conceito do negocio: e a ordem em que
-            # alguem arrastou os cartoes na tela de configuracao do funil.
-            # Reordenar mudava, sem aviso, onde todo lead novo nasce. Agora
-            # procura a etapa cujo `id` OU `nome` casa com DEFAULT_ETAPA_NOME
-            # ("Sem Contato" por default), normalizando `_` e espaco — porque o
-            # `etapa_id` real de producao pode ser `sem_contato` ou
-            # `Sem Contato` e este repositorio nao tem como saber qual dos dois
-            # (nada aqui cria funil). Mesma regra de
-            # app/services/lead_creation.py:resolver_etapa_inicial.
-            import json
-            stages = etapas if isinstance(etapas, list) else json.loads(etapas)
-            # AUDIT-2026-08-WF2 (revisao) — `id` tem precedencia sobre `nome`,
-            # e empate desempata pelo proprio id, NUNCA pela posicao na lista.
-            # Mesma regra de app/services/lead_creation.py:_casar_etapa: sem
-            # isto, reordenar as etapas na tela de configuracao do funil mudava
-            # onde o lead nasce. Etapa sem `id` e descartada — casava por
-            # `nome` e devolvia None como etapa.
-            stages = [e for e in stages if isinstance(e, dict) and e.get("id")]
-            alvo_etapa = _norm(os.getenv("DEFAULT_ETAPA_NOME", "Sem Contato"))
-            casam = [e for e in stages if _norm(e["id"]) == alvo_etapa]
-            if not casam:
-                casam = [e for e in stages if _norm(e.get("nome")) == alvo_etapa]
-            first_stage_id = None
-            if len(casam) == 1:
-                first_stage_id = casam[0]["id"]
-            elif casam:
-                first_stage_id = min(e["id"] for e in casam)
-                logger.warning(
-                    "Funil #%s: %s etapas casam com %r (ids %s). Usando %r, "
-                    "escolhida pelo id e nao pela posicao — funil ambiguo.",
-                    funnel_id, len(casam), alvo_etapa,
-                    sorted(e["id"] for e in casam), first_stage_id,
-                )
-            if first_stage_id is None:
-                if stages:
-                    first_stage_id = stages[0]["id"]
-                    logger.warning(
-                        "Funil #%s nao tem etapa %r — usando a primeira (%r). A "
-                        "posicao na lista nao e contrato de negocio.",
-                        funnel_id, os.getenv("DEFAULT_ETAPA_NOME", "Sem Contato"),
-                        first_stage_id,
-                    )
-                else:
-                    first_stage_id = "nova_oportunidade"
-                    logger.warning(
-                        "Funil #%s esta sem etapas utilizaveis — usando %r.",
-                        funnel_id, first_stage_id,
-                    )
+            first_stage_id = _etapa_inicial(funnel_id, funnel_row.etapas)
 
             # Check if lead is already in this funnel (avoid duplicates)
             existing_entry = db.execute(
@@ -732,12 +766,17 @@ async def auto_create_lead_in_crm(
         return None
 
 
-async def auto_link_conversation(conversation: Conversation, db: Session) -> bool:
+async def auto_link_conversation(
+    conversation: Conversation, db: Session, funnel_nome: Optional[str] = None
+) -> bool:
     """
     Automatically link a conversation to a CRM lead by WhatsApp number.
     If no lead exists, creates one automatically in the CRM.
     Updates conversation.lead_id, responsavel_id, and responsavel_nome.
     Returns True if linked.
+
+    EXP27-01: `funnel_nome` so vale para o lead NOVO (ver `auto_create_lead_in_crm`);
+    um lead que ja existe segue no(s) funil(is) em que esta.
     """
     if not conversation.whatsapp:
         return False
@@ -761,7 +800,9 @@ async def auto_link_conversation(conversation: Conversation, db: Session) -> boo
             )
             return False
         nome = conversation.nome or conversation.whatsapp
-        lead_data = await auto_create_lead_in_crm(conversation.whatsapp, nome, db)
+        lead_data = await auto_create_lead_in_crm(
+            conversation.whatsapp, nome, db, funnel_nome=funnel_nome
+        )
         if not lead_data:
             logger.warning(
                 f"Falha ao criar lead automático para {conversation.whatsapp}"
@@ -782,6 +823,79 @@ async def auto_link_conversation(conversation: Conversation, db: Session) -> boo
         f"({lead_data.get('nome', '?')})"
     )
     return True
+
+
+def add_lead_to_funnel(lead_id: int, funnel_nome: str, db: Session) -> bool:
+    """
+    EXP27-01 — poe um lead que JA existe num funil, pelo nome. Idempotente.
+
+    Lead que ja esta no funil: True, sem escrever nada. Senao entra na etapa
+    inicial (a mesma regra da criacao de lead) e o evento `entered_funnel` vai
+    para o historico, como em app/routers/pipeline.py. Os outros funis do lead
+    ficam como estao. COMMITA: e uma escrita independente e idempotente, refeita
+    pela proxima chamada se algo falhar.
+
+    Funil inexistente, inativo ou ambiguo, ou erro de banco: rollback, ERROR e
+    False.
+    """
+    try:
+        candidatos = _funis_ativos_com_nome(db, funnel_nome)
+        if len(candidatos) != 1:
+            db.rollback()
+            logger.error(
+                "Lead %s NAO entrou no funil %r: %s funis ATIVOS casam com o "
+                "nome (ids %s), e e preciso exatamente um.",
+                lead_id, funnel_nome, len(candidatos), sorted(f.id for f in candidatos),
+            )
+            return False
+        funil = candidatos[0]
+
+        ja_esta = db.execute(
+            text(
+                "SELECT 1 FROM funnel_entries "
+                "WHERE lead_id = :lid AND funnel_id = :fid LIMIT 1"
+            ),
+            {"lid": lead_id, "fid": funil.id},
+        ).fetchone()
+        if ja_esta:
+            return True
+
+        etapa = _etapa_inicial(funil.id, funil.etapas)
+        db.execute(
+            text(
+                "INSERT INTO funnel_entries "
+                "(lead_id, funnel_id, etapa_id, posicao, created_at, updated_at) "
+                "VALUES (:lid, :fid, :etapa, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            ),
+            {"lid": lead_id, "fid": funil.id, "etapa": etapa},
+        )
+        # `dados` e OBRIGATORIO: o schema de resposta do CRM valida CADA linha do
+        # historico (ver o INSERT de `auto_create_lead_in_crm`, AUDIT-2026-08-W2F F9).
+        db.execute(
+            text(
+                "INSERT INTO lead_history "
+                "(lead_id, evento, descricao, funnel_id, etapa_destino, dados, created_at) "
+                "VALUES (:lid, 'entered_funnel', :desc, :fid, :etapa, :dados, CURRENT_TIMESTAMP)"
+            ),
+            {
+                "lid": lead_id,
+                "desc": f"Entrou no funil '{funil.nome}' na etapa '{etapa}' (via Conversas)",
+                "fid": funil.id,
+                "etapa": etapa,
+                "dados": "{}",
+            },
+        )
+        db.commit()
+        logger.info("Lead #%s adicionado ao funil #%s (etapa: %s)", lead_id, funil.id, etapa)
+        return True
+    except Exception as e:
+        db.rollback()
+        # So o tipo da excecao: a mensagem do driver carrega os parametros do SQL.
+        logger.error(
+            "Lead %s NAO entrou no funil %r por erro de banco (%s).",
+            lead_id, funnel_nome, type(e).__name__,
+        )
+        return False
 
 
 def get_leads_responsaveis(lead_ids: list, db: Session) -> Optional[dict]:

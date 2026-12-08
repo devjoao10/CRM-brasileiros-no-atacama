@@ -101,8 +101,15 @@ _PROTEGIDOS = (
     # saiu — e passa a so mover a conversa para a fila (como antes) e gravar ERROR;
     # o silencio deliberado (204/205/`ignorar`) segue intacto. Nenhuma referencia as
     # colunas da V2 — a Familia B.1 continua verde.
+    # EXP27-01 (pedido explicito do dono em 2026-12-08; hash recalculado A MAO, mesma formula):
+    # antes de vincular a conversa ao lead, o webhook pergunta a
+    # `expedicoes.expedicao_pendente` se o cliente citou uma expedicao 2027; a resposta
+    # escolhe o funil do lead NOVO (`auto_link_conversation(..., funnel_nome=...)`) e,
+    # depois do vinculo, `expedicoes.rotear_expedicao` entrega a conversa a vendedora
+    # das expedicoes, na fila e com a Bia LIGADA. Nada sai para o cliente neste passo.
+    # Nenhuma referencia as colunas da V2 — a Familia B.1 continua verde.
     (CONVERSAS_DIR / "app/routers/webhook.py",
-     "e4d24981b533cad54482e308864e39966e0877de006177fad393991a6f775ced"),
+     "b51835f407a997232a60ed46570b1aaa7ef91c444238df5335e7c7e4493a043f"),
     # HOTFIX desta rodada (R8/R10), aprovado pelo dono; hash recalculado A MAO
     # com a formula de `_sha256_normalizado` acima. CONV-HOTFIX-R10-01 (o
     # read-repair do responsavel deixa de derrubar o inbox quando o banco o
@@ -131,8 +138,16 @@ _PROTEGIDOS = (
     # pre-filtro enche o LIMIT; o WARNING de ambiguidade passa a mascarar o numero
     # e o except loga so o tipo da excecao. So LEITURA de `leads` — nenhuma
     # escrita nova, nenhuma referencia as colunas da V2.
+    # EXP27-01 (pedido explicito do dono em 2026-12-08; hash recalculado A MAO, mesma formula):
+    # `auto_create_lead_in_crm` e `auto_link_conversation` ganham `funnel_nome` (o lead NOVO
+    # nasce no funil pedido em vez do padrao); a regra de funil e etapa sai de dentro de
+    # `auto_create_lead_in_crm` para `_normalizar_nome`, `_funis_ativos_com_nome` e
+    # `_etapa_inicial`, sem mudar comportamento nem logs; `add_lead_to_funnel` (novo) poe um
+    # lead que ja existe num funil pelo nome, idempotente, com o evento `entered_funnel` no
+    # historico. SQL novo portavel (CURRENT_TIMESTAMP), `dados` sempre preenchido. Nenhuma
+    # referencia as colunas da V2 — a Familia B.1 continua verde.
     (CONVERSAS_DIR / "app/services/crm.py",
-     "67218a4279cb98fbd2e651cec6f9cecc3877331ad056fd82b1bf387498aaadfb"),
+     "93b13de915b11f953ef2911b576644cf2ad449418518bab037c208dd1431e72f"),
     # HOTFIX desta rodada: HOTFIX-LOCK-02 — `update_lead_responsavel` passa a
     # chamar o `_lock_lead()` que ja existia no proprio arquivo. So fecha a
     # corrida; nenhuma recusa, nenhum redirecionamento, nenhuma nocao de handoff.

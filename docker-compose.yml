@@ -211,6 +211,8 @@ services:
       - DEFAULT_FUNNEL_ID=${DEFAULT_FUNNEL_ID:-}
       - "DEFAULT_FUNNEL_NOME=${DEFAULT_FUNNEL_NOME:-Vendas: Principal}"
       - DEFAULT_ETAPA_NOME=${DEFAULT_ETAPA_NOME:-Sem Contato}
+      # EXP27-01: users.id da vendedora das expedicoes; vazio = roteamento desligado (ERROR no log)
+      - EXPEDICOES_RESPONSAVEL_ID=${EXPEDICOES_RESPONSAVEL_ID:-}
       - META_VERIFY_TOKEN=${META_VERIFY_TOKEN:-}
       - META_ACCESS_TOKEN=${META_ACCESS_TOKEN:-}
       - META_PHONE_NUMBER_ID=${META_PHONE_NUMBER_ID:-}
