@@ -51,7 +51,6 @@ import { registrarTesteSemCaracteresInvisiveis } from './_compat_n8n.mjs';
 
 const requireCjs = createRequire(import.meta.url);
 const { normalizarEntrada, separarLoteAtual } = requireCjs('../code/entrada.js');
-const { CAMPANHA_BF_2026 } = requireCjs('../code/black_friday.js');
 
 const PASTA_TESTES = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ_REPO = path.resolve(PASTA_TESTES, '..', '..', '..');
@@ -61,6 +60,8 @@ const RAIZ_REPO = path.resolve(PASTA_TESTES, '..', '..', '..');
 // ---------------------------------------------------------------------------------------
 
 const APRESENTACAO = 'oi! eu sou a Bia, assistente virtual com inteligência artificial da Brasileiros no Atacama 😊';
+// Texto que o botão "tenho interesse" da LP do Carnaval manda pelo WhatsApp (EXP27-01).
+const MENSAGEM_EXPEDICAO = 'Olá! Tenho interesse na Expedição Atacama: Céus do Carnaval (05 a 10/02/2027).';
 const RESPOSTA_LIMPA = `${APRESENTACAO}|||me conta um pouco mais da viagem que você imagina?`;
 const PROMETE_FILA =
   'já coloquei seu atendimento na fila da nossa equipe|||quando chegar a sua vez, um atendente continua com você por aqui';
@@ -93,7 +94,7 @@ const CONVERSAS = {
     { d: 'c', t: 'sendo 2 crianças' },
     { d: 'c', t: 'de 5 e 8 anos' }
   ],
-  's-bf': [{ d: 'c', t: 'quais são os pacotes da black friday?' }],
+  's-exp': [{ d: 'c', t: MENSAGEM_EXPEDICAO }],
   's-oi': [
     { d: 'b', t: APRESENTACAO },
     { d: 'c', t: 'oi' }
@@ -144,8 +145,8 @@ const LEAD_COMPLETO = {
   total_dias: 7
 };
 
-const EM = '2026-11-15T15:00:00Z'; // domingo, 12:00 em Brasília, Black Friday ativa
-const EM_DEZEMBRO = '2026-12-02T15:00:00Z'; // Black Friday inativa
+const EM = '2026-11-15T15:00:00Z'; // domingo, 12:00 em Brasília, antes da janela das Expedições 2027
+const EM_EXPEDICOES = '2026-12-02T15:00:00Z'; // quarta, 12:00 em Brasília, Expedições 2027 ativas
 
 function caso(id, conv, h, msg, extras = {}) {
   return { id, wf: 'sint', em: EM, conv, h, msg, fila: false, lead: null, ...extras };
@@ -175,8 +176,8 @@ const CASOS = [
   caso('f-crm-fora', 's-oi', [0, 2], 'oi', { lead: LEAD_COMPLETO, perfil_falha: 'crm_fora' }),
   caso('f-crm-500', 's-oi', [0, 2], 'oi', { lead: { s: 500 } }),
   caso('f-rajada', 's-rajada', [0, 4], 'somos 4\nsendo 2 crianças\nde 5 e 8 anos', { categoria: 'rajada' }),
-  caso('f-bf-nov', 's-bf', [0, 1], 'quais são os pacotes da black friday?', { categoria: 'black_friday' }),
-  caso('f-bf-dez', 's-bf', [0, 1], 'quais são os pacotes da black friday?', { em: EM_DEZEMBRO, categoria: 'black_friday' }),
+  caso('f-exp-ativo', 's-exp', [0, 1], MENSAGEM_EXPEDICAO, { em: EM_EXPEDICOES, fila: true, categoria: 'expedicoes_2027' }),
+  caso('f-exp-antes', 's-exp', [0, 1], MENSAGEM_EXPEDICAO, { fila: true, categoria: 'expedicoes_2027' }),
   caso('f-completo', 's-oi', [0, 2], 'oi', { lead: LEAD_COMPLETO, categoria: 'retorno' }),
   caso('f-longa', 's-longa', [0, 25], 'msg-24'),
   // lead: null = sem snapshot de CRM; a simulação o trata como lead EXISTENTE sem dados
@@ -742,7 +743,7 @@ describe('pipeline: guarda e reescrita', () => {
   });
 });
 
-describe('pipeline: histórico, mensagem e Black Friday', () => {
+describe('pipeline: histórico, mensagem e Expedições 2027', () => {
   it('HISTORICO sai sem o lote atual (itens do cliente no fim) e MENSAGEM junta o lote', () => {
     const { reg } = rodar('f-rajada');
     const pedido = pedidoDe(reg, 'redator');
@@ -795,14 +796,15 @@ describe('pipeline: histórico, mensagem e Black Friday', () => {
     assert.equal(pedidoDe(reg, 'redator').variaveis.HISTORICO, '(sem mensagens anteriores)');
   });
 
-  it('Black Friday: ativa no período e relevante => bloco na situação; em dezembro fica desligada', () => {
-    const nov = rodar('f-bf-nov');
-    assert.deepEqual(nov.r.bf, { ativo: true, relevante: true });
-    assert.match(pedidoDe(nov.reg, 'redator').variaveis.SITUACAO, new RegExp(CAMPANHA_BF_2026.pacotes[0].nome));
+  it('Expedições 2027: ativa na janela e relevante => bloco na situação, inclusive pos_fila; antes da janela fica desligada', () => {
+    const ativo = rodar('f-exp-ativo');
+    assert.equal(ativo.r.decisao.acao, 'pos_fila');
+    assert.deepEqual(ativo.r.expedicoes, { ativo: true, relevante: true });
+    assert.match(pedidoDe(ativo.reg, 'redator').variaveis.SITUACAO, /EXPEDIÇÕES EM GRUPO 2027/);
 
-    const dez = rodar('f-bf-dez');
-    assert.deepEqual(dez.r.bf, { ativo: false, relevante: true });
-    assert.doesNotMatch(pedidoDe(dez.reg, 'redator').variaveis.SITUACAO, new RegExp(CAMPANHA_BF_2026.pacotes[0].nome));
+    const antes = rodar('f-exp-antes');
+    assert.deepEqual(antes.r.expedicoes, { ativo: false, relevante: true });
+    assert.doesNotMatch(pedidoDe(antes.reg, 'redator').variaveis.SITUACAO, /EXPEDIÇÕES EM GRUPO 2027/);
   });
 });
 
@@ -1292,30 +1294,30 @@ describe('comparação com `esperado` (I6)', () => {
     );
   });
 
-  it('o exemplo literal do contrato da Task 5a (conv textual, lead parcial, Black Friday) fecha sem divergência', () => {
+  it('o exemplo literal do contrato da Task 5a (conv textual, lead parcial, Expedições 2027) fecha sem divergência', () => {
     const conversas = {
       's-001': [
         { d: 'b', t: `${APRESENTACAO}|||como posso te ajudar?` },
-        { d: 'c', t: 'quero conhecer os pacotes da black friday' }
+        { d: 'c', t: MENSAGEM_EXPEDICAO }
       ]
     };
     const exemplo = {
       id: 's-001',
       wf: 'sint',
-      em: '2026-11-15T15:00:00Z',
+      em: EM_EXPEDICOES,
       conv: 's-001',
       h: [0, 2],
-      msg: 'quero conhecer os pacotes da black friday',
-      fila: false,
+      msg: MENSAGEM_EXPEDICAO,
+      fila: true,
       lead: { s: 200, id: 90001, nome: 'Carla' },
-      categoria: 'black_friday',
+      categoria: 'expedicoes_2027',
       perfil_falha: null,
-      esperado: { responder: true, acao: 'coletar', proximo_campo: 'destinos', handoff_chamado: false, sem_valores: true, sem_texto_fixo: true },
-      criterio_qualidade: 'Apresenta os 3 pacotes sem citar preço e pergunta o destino/período.'
+      esperado: { responder: true, acao: 'pos_fila', proximo_campo: null, handoff_chamado: false, sem_valores: true, sem_texto_fixo: true },
+      criterio_qualidade: 'Responde sobre o Carnaval com os dados do bloco, sem citar valor, e diz que a equipe confirma vaga e condições.'
     };
     const { final } = simularCaso(exemplo, ctxDe('sint', { conversas }), criarLlm());
     assert.deepEqual(compararEsperado(final, exemplo.esperado), []);
-    assert.deepEqual(final.bf, { ativo: true, relevante: true });
+    assert.deepEqual(final.expedicoes, { ativo: true, relevante: true });
     assert.deepEqual(verificarInvariantes(final), []);
   });
 
@@ -1668,7 +1670,7 @@ describe('CLI: preparar → decidir → guardar → finalizar → status → rel
     const saida = executar(['relatorio', '--saida', arquivo], amb);
     assert.match(saida, /relatorio\.md/);
     const md = readFileSync(arquivo, 'utf8');
-    for (const secao of ['Cobertura', 'Matriz de falhas', 'Motivos da guarda', 'Black Friday', 'Sintéticos por categoria', 'Violações de invariantes']) {
+    for (const secao of ['Cobertura', 'Matriz de falhas', 'Motivos da guarda', 'Expedições 2027', 'Sintéticos por categoria', 'Violações de invariantes']) {
       assert.ok(md.includes(secao), `faltou a seção ${secao}`);
     }
     assert.match(md, /expectativa não atendida/i);
@@ -1749,7 +1751,7 @@ describe('lote: impressão digital dos prompts e módulos (fontes.mjs)', () => {
   it('a impressão cobre os 4 prompts e os módulos de code/', () => {
     const nomes = Object.keys(calcularFontes(PROMPTS_ORIGINAIS).arquivos);
     for (const arquivo of ARQUIVOS_DE_PROMPT) assert.ok(nomes.includes(`prompts/${arquivo}`), arquivo);
-    for (const modulo of ['entrada.js', 'estado.js', 'triagem.js', 'decisao.js', 'black_friday.js', 'situacao.js', 'guarda.js']) {
+    for (const modulo of ['entrada.js', 'estado.js', 'triagem.js', 'decisao.js', 'expedicoes_2027.js', 'situacao.js', 'guarda.js']) {
       assert.ok(nomes.includes(`code/${modulo}`), modulo);
     }
   });

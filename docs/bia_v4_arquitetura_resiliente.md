@@ -19,8 +19,8 @@
    promete fila sem `handoff_ok`).
 5. **Uma fonte de memória.** O histórico vem do Conversas (`historico`, banco). Sem
    "Simple Memory" em processo.
-6. **Contexto enxuto e datado.** Prompt do redator ≈ 8–10 mil caracteres (hoje 47 mil). A
-   Black Friday é um bloco de dados com início/fim, injetado só quando ativo e relevante.
+6. **Contexto enxuto e datado.** Prompt do redator ≈ 8–10 mil caracteres (hoje 47 mil). As
+   Expedições 2027 são um bloco de dados com início/fim, injetado só quando ativo e relevante.
 
 ## 2. Fluxo (workflow "BIA V4 — Atendimento")
 
@@ -30,7 +30,7 @@ Webhook agent-bia (POST, responseNode)
      ├─ sem conteúdo → R0 Responder "sem_resposta"
      └─ 02 Pedido humano explícito (Code, regex atual — funciona: 14/14)
          └─ 03 Consultar lead CRM (HTTP, retry 3x, continue)
-             └─ 04 Estado da conversa (Code)  lead do CRM + flags + bloco Black Friday
+             └─ 04 Estado da conversa (Code)  lead do CRM + flags + bloco Expedições 2027
                  └─ 05 Extrair dados (LLM chain + Structured Output, retry, modelo reserva)
                      │    erro → 05e Extração vazia (+ incidente)
                      └─ 06 Decidir ação (Code)   mescla+valida tipos, checklist, ação:
@@ -89,17 +89,19 @@ manda a frase de instabilidade — tratado pelo patch opcional da seção 6.
 | F12 | KB falha | tool devolve `{ok:false}`; agente segue | resposta normal |
 | F13 | n8n cai / 500 / timeout | (patch Conversas) não envia; fila humana + log | nada (humano assume) |
 | F14 | Já na fila humana | sem novo handoff; Bia segue tirando dúvidas | resposta normal |
-| F15 | Black Friday fora do período | bloco desligado pela data | resposta sem BF |
+| F15 | Expedições 2027 fora da janela | bloco desligado pela data | resposta sem as expedições |
 | F16 | Pedido humano explícito | handoff determinístico antes da redação | resposta natural |
 | F17 | Telemetria falha | ignorada | nada muda |
 
-## 5. Black Friday
+## 5. Expedições 2027 (EXP27-01)
 
-Bloco de dados versionado (`ativo_de`/`ativo_ate` = 2026-11-01/2026-11-30, compra em
-novembro, viagem até 08/2027), com os três pacotes, durações, passeios e inclusões, e a
-regra "valores e condições com a equipe". Entra no prompt do redator só quando a data está
-no período E a conversa toca no tema (mensagem/histórico/origem de campanha). Fora disso,
-não ocupa contexto.
+Bloco de dados versionado (`vigencia` de 2026-12-01 a 2027-11-19, em Brasília), com o
+calendário das dez saídas em grupo de 2027 e, para a Céus do Carnaval, o roteiro, a
+hospedagem e o que inclui. Não traz valor, desconto, parcela nem condição de pagamento: a
+regra "valores e condições com a equipe" vai junto. É anexado à SITUAÇÃO em qualquer ação
+(inclusive `pos_fila`) só quando a data está na vigência, ainda há saída por vir (o
+calendário lista só as que não terminaram) E a conversa toca no tema (mensagem ou histórico,
+com o mesmo vocabulário que o Conversas usa para detectar). Fora disso, não ocupa contexto.
 
 ## 6. Mudanças fora do n8n
 

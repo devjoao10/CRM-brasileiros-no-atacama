@@ -46,7 +46,7 @@ const MATRIZ = [
   { id: 'F12', nome: 'KB falha', casa: (r) => r.perfil === 'kb_falha' },
   { id: 'F13', nome: 'n8n inteiro cai / timeout', naoSimulada: 'tratado no Conversas (Task 6), fora do n8n' },
   { id: 'F14', nome: 'Já na fila humana', casa: (r) => r.fila === true },
-  { id: 'F15', nome: 'Black Friday fora do período (tema citado)', casa: (r) => Boolean(r.bf) && r.bf.ativo === false && r.bf.relevante === true },
+  { id: 'F15', nome: 'Expedições 2027 fora da janela (tema citado)', casa: (r) => Boolean(r.expedicoes) && r.expedicoes.ativo === false && r.expedicoes.relevante === true },
   { id: 'F16', nome: 'Pedido humano explícito', casa: (r) => r.pedido_humano === true },
   { id: 'F17', nome: 'Telemetria falha', naoSimulada: 'efeito interno, não muda o texto ao cliente' }
 ];
@@ -166,15 +166,15 @@ function motivosDaGuarda(resultados) {
   };
 }
 
-function resumoBlackFriday(resultados) {
+function resumoExpedicoes(resultados) {
   return ['real', 'sint'].map((fonte) => {
-    const casos = resultados.filter((r) => r.fonte === fonte && r.bf);
+    const casos = resultados.filter((r) => r.fonte === fonte && r.expedicoes);
     return {
       fonte,
       avaliados: casos.length,
-      ativa: contar(casos, (r) => r.bf.ativo),
-      relevante: contar(casos, (r) => r.bf.relevante),
-      bloco: contar(casos, (r) => r.bf.ativo && r.bf.relevante)
+      ativa: contar(casos, (r) => r.expedicoes.ativo),
+      relevante: contar(casos, (r) => r.expedicoes.relevante),
+      bloco: contar(casos, (r) => r.expedicoes.ativo && r.expedicoes.relevante)
     };
   });
 }
@@ -290,7 +290,7 @@ export function agregar({ resultados, juizes = [], lotes = [] }) {
     incidentes: incidentesPorTipo(resultados),
     silencios: silenciosPorMotivo(resultados),
     guarda: motivosDaGuarda(resultados),
-    blackFriday: resumoBlackFriday(resultados),
+    expedicoes: resumoExpedicoes(resultados),
     categorias: porCategoria(sinteticos),
     divergencias: listaDivergencias(sinteticos),
     violacoes: listaViolacoes(resultados),
@@ -330,7 +330,7 @@ function secaoPremissas() {
     '',
     '- **CRM**: `lead: null` no corpus significa "sem snapshot" (era do WF-01, ou caminho que pulou a consulta). Na produção o Conversas cria o lead antes de chamar o n8n (0 respostas 404 em 915 consultas), então esses casos são simulados como lead EXISTENTE sem dados (id sintético e nome da conversa): o handoff é possível. `{s: 404}` é lead NOVO (sem `lead_id`). Erro do CRM e o perfil `crm_fora` são CRM indisponível (também sem `lead_id`).',
     '- **Handoff** exige `lead_id` inteiro maior que zero, como os nós `07l`, `08` e `13` do workflow (e a escalada não repete um handoff já confirmado). Sem lead nada é chamado (`executado: false, ok: false`), o incidente `handoff_sem_lead` é registrado e a resposta não promete fila. Por isso sintéticos com `{s: 404}` que esperam `handoff_chamado: true` aparecem como "expectativa não atendida": é a regra do workflow, não defeito do harness.',
-    '- **Histórico**: `{{HISTORICO}}` sai sem os itens do cliente que compõem a mensagem atual (regra do nó 01, inclusive para trechos maiores que o corte de 2000 caracteres do histórico); uma mensagem anterior sem resposta continua. A relevância da Black Friday usa esse mesmo histórico, sem o lote atual.',
+    '- **Histórico**: `{{HISTORICO}}` sai sem os itens do cliente que compõem a mensagem atual (regra do nó 01, inclusive para trechos maiores que o corte de 2000 caracteres do histórico); uma mensagem anterior sem resposta continua. A relevância do bloco Expedições 2027 usa esse mesmo histórico, sem o lote atual.',
     '- **Prompts**: chaves viram parênteses e o título "SITUAÇÃO ATUAL" não se repete (regras do build do workflow). Cada lote guarda a impressão digital dos prompts e módulos de quando foi preparado.',
     '- **Extração**: um objeto sem nenhum campo da triagem, sem `quer_humano` e sem `intencao` conta como extração inválida (incidente `extracao_invalida`), não como extração vazia.',
     '- **Não simulado**: gravação do lead, nota, tags, telemetria e a queda do n8n inteiro (F6, F7, F13 e F17).'
@@ -437,15 +437,15 @@ function secaoGuarda(agregado) {
   ];
 }
 
-function secaoBlackFriday(agregado) {
+function secaoExpedicoes(agregado) {
   return [
-    '## Black Friday',
+    '## Expedições 2027',
     '',
-    'Ativa = data de hoje na vigência da compra; relevante = a conversa toca no tema; bloco = os dois (o bloco só entra no prompt nesse caso).',
+    'Ativa = data de hoje na janela das expedições e ainda com saída por vir; relevante = a conversa toca no tema; bloco = os dois (o bloco só entra no prompt nesse caso).',
     '',
     tabela(
-      ['Fonte', 'Casos que chegaram à decisão', 'Campanha ativa', 'Tema relevante', 'Bloco injetado'],
-      agregado.blackFriday.map((b) => [b.fonte, b.avaliados, b.ativa, b.relevante, b.bloco])
+      ['Fonte', 'Casos que chegaram à decisão', 'Bloco ativo', 'Tema relevante', 'Bloco injetado'],
+      agregado.expedicoes.map((b) => [b.fonte, b.avaliados, b.ativa, b.relevante, b.bloco])
     )
   ];
 }
@@ -513,7 +513,7 @@ export function renderizarRelatorio(agregado) {
     secaoMatriz(agregado),
     secaoSilencios(agregado),
     secaoGuarda(agregado),
-    secaoBlackFriday(agregado),
+    secaoExpedicoes(agregado),
     secaoSinteticos(agregado),
     secaoViolacoes(agregado),
     secaoJuiz(agregado),

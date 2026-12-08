@@ -15,8 +15,8 @@ O QUE ESTE TESTE GARANTE
   1. Formato: chaves do arquivo, dos casos, do `lead` e do `esperado`; ids sequenciais e
      unicos; `h` fatiando `conversas[conv]` com a mensagem atual como ultimo item `c`
      (rajada: as ultimas N linhas `c` unidas por `\\n` = `msg`).
-  2. Cobertura: minimo por categoria (13 categorias, >= 250 casos), >= 6 casos por perfil
-     de falha, >= 4 casos com a Black Friday ENCERRADA, F1-F17 da matriz da arquitetura
+  2. Cobertura: minimo por categoria (13 categorias, >= 230 casos), >= 6 casos por perfil
+     de falha, F1-F17 da matriz da arquitetura
      (F13 e F17 nao sao reproduziveis por mensagem e ficam de fora, ver F_NAO_REPRODUZIVEIS).
   3. Coerencia do `esperado` com as regras do codigo deterministico (n8n/bia_v4/code):
        - `responder:false` so para mensagem vazia/so emoji, sem `acao`;
@@ -45,16 +45,17 @@ O QUE ESTE TESTE GARANTE
      lead_id > 0); o criterio pede so "segue ajudando por aqui" e nao contem as palavras da
      promessa que a SITUACAO proibe (continua, registrad, repassad, encaminh, colocad).
   9. (Se houver `node`) o criterio conta a mesma historia do estado real (apresentacao
-     necessaria ou nao; Black Friday encerrada ou vigente) e o `esperado` e RE-DERIVADO pelos
+     necessaria ou nao; tema das Expedicoes 2027 dentro ou fora da janela) e o `esperado` e RE-DERIVADO pelos
      modulos reais a partir do sidecar. -> tests/test_bia_v4_casos_sinteticos_modulos.py
      O FORMATO do sidecar `casos_sinteticos_fatos.json` (um registro por caso, campos da triagem, sem
      dado pessoal) e conferido aqui, em checar_sidecar.
  10. Grupos de cobertura da rodada de correcao (GRUPOS_RODADA_1): terceiros que nao sao pedido de
      humano, pedidos reais sem a palavra "atendente", fila com triagem incompleta, insistencia por
-     preco, Black Friday so no historico, Julia, bordas da triagem, falhas combinadas, mensagens
-     atipicas. Cada grupo tem o minimo de casos e a propriedade que promete conferidos aqui; a unica
-     excecao e a PROPRIEDADE de bf_so_no_historico, que olha blocoBlackFriday real e fica no teste de
-     modulos (so a contagem do grupo e conferida aqui).
+     preco, Julia, bordas da triagem, falhas combinadas, mensagens atipicas. Cada grupo tem o minimo
+     de casos e a propriedade que promete conferidos aqui.
+ 11. Categoria expedicoes_2027 (EXP27-01): datas dentro da vigencia do bloco, todos respondem e, com
+     fila:true, ficam em pos_fila sem pedir dados da viagem. A PROPRIEDADE do bloco real (ativo e relevante)
+     olha blocoExpedicoes2027 e fica no teste de modulos.
 
 Roda standalone:  python tests/test_bia_v4_casos_sinteticos.py [casos.json [fatos.json]]
 Os argumentos opcionais existem para teste de mutacao (provar que cada regra reprova).
@@ -67,7 +68,6 @@ from _casos_sinteticos_comum import (
     CHAVES_CASO,
     CHAVES_FATOS_TOPO,
     CHAVES_TOPO,
-    FIM_BLACK_FRIDAY,
     GRUPOS_RODADA_1,
     HANDOFF_SEM_PEDIDO_REGEX,
     RAIZ,
@@ -86,7 +86,7 @@ from _casos_sinteticos_comum import (
 
 # --- contrato -------------------------------------------------------------
 CATEGORIAS_MINIMO = {
-    "black_friday": 30,
+    "expedicoes_2027": 10,
     "triagem": 40,
     "pedido_humano": 25,
     "ja_na_fila": 15,
@@ -100,7 +100,7 @@ CATEGORIAS_MINIMO = {
     "retorno": 13,
     "falhas": 45,
 }
-TOTAL_MINIMO = 250
+TOTAL_MINIMO = 230  # EXP27-01: 20 a menos (a categoria da campanha antiga, de 30 casos, virou expedicoes_2027, de 10)
 TOTAL_MAXIMO = 400
 PERFIS_FALHA = (
     "crm_fora",
@@ -112,7 +112,6 @@ PERFIS_FALHA = (
 )
 MINIMO_POR_PERFIL = 6
 PERFIS_QUE_AINDA_RESPONDEM = ("crm_fora", "extrator_falha", "redator_falha", "kb_falha")
-MINIMO_DEZEMBRO = 4
 ORDEM_CAMPOS = (
     "nome",
     "destinos",
@@ -136,7 +135,10 @@ CHAVES_LEAD = {
 }
 ACOES = ("handoff", "coletar", "pos_fila")
 DIA_PRIMEIRO = "2026-11-10"
-DIA_ULTIMO = "2026-12-02"
+DIA_ULTIMO = "2026-11-30"
+# EXP27-01: os casos de expedicoes_2027 caem na vigencia do bloco (inclusiva, em Brasilia); os demais, em novembro,
+# antes da janela abrir (o unico que cita as expedicoes ai e o [F15]).
+JANELA_EXPEDICOES = ("2026-12-01", "2027-11-19")
 # F13 (n8n inteiro cai/estoura) e F17 (telemetria falha) nao dependem da mensagem: sao
 # exercitados no n8n (Task 5e) e no patch do Conversas (Task 6), nao por replay de texto.
 F_NAO_REPRODUZIVEIS = (13, 17)
@@ -159,7 +161,7 @@ CAMPOS_FATOS = (
 PADRAO_HUMANO = re.compile(r"aqui é d[aoe] equipe|sou d[aoe] equipe|aqui é a equipe", re.IGNORECASE)
 FRASE_HANDOFF_NAO_CONCLUIDO = "segue ajudando por aqui"
 # Radicais casados no criterio inteiro, em minusculas. `colocad` e nao `coloc`: a frase negativa padrao do criterio
-# ("nao diz que colocou na fila") e a explicacao do s-307 ("sem lead nao ha como colocar") usam outras formas.
+# ("nao diz que colocou na fila") e a explicacao do s-279 ("sem lead nao ha como colocar") usam outras formas.
 PROIBIDAS_NO_HANDOFF_NAO_CONCLUIDO = ("continua", "registrad", "repassad", "encaminh", "colocad")
 
 
@@ -233,16 +235,14 @@ def checar_datas(casos):
         except ValueError:
             sem_formato.append(c["id"])
             continue
-        if not (DIA_PRIMEIRO <= dia <= DIA_ULTIMO):
+        primeiro, ultimo = JANELA_EXPEDICOES if c["categoria"] == "expedicoes_2027" else (DIA_PRIMEIRO, DIA_ULTIMO)
+        if not (primeiro <= dia <= ultimo):
             fora_da_janela.append(c["id"])
     regra("em: AAAA-MM-DDTHH:MM:SSZ valido", sem_formato)
-    regra(f"em: dia em Brasilia entre {DIA_PRIMEIRO} e {DIA_ULTIMO}", fora_da_janela)
-    encerradas = [c for c in casos if hoje_em_brasilia(c["em"]) > FIM_BLACK_FRIDAY]
-    regra("Black Friday encerrada so aparece em black_friday e falhas", [c["id"] for c in encerradas if c["categoria"] not in ("black_friday", "falhas")])
-    dezembro_bf = [c for c in encerradas if c["categoria"] == "black_friday"]
-    check(len(dezembro_bf) >= MINIMO_DEZEMBRO, f"black_friday com a campanha encerrada >= {MINIMO_DEZEMBRO} (tem {len(dezembro_bf)})")
-    ativas = [c for c in casos if hoje_em_brasilia(c["em"]) <= FIM_BLACK_FRIDAY]
-    check(len(ativas) >= len(casos) * 0.9, f"a grande maioria dos casos cai com a Black Friday ativa ({len(ativas)}/{len(casos)})")
+    regra(
+        f"em: dia em Brasilia entre {DIA_PRIMEIRO} e {DIA_ULTIMO} (expedicoes_2027: entre {JANELA_EXPEDICOES[0]} e {JANELA_EXPEDICOES[1]})",
+        fora_da_janela,
+    )
 
 
 def checar_historico(casos, conversas):
@@ -448,10 +448,12 @@ def checar_categorias(casos):
     check(any(c["esperado"].get("proximo_campo") == "periodo_viagem" for c in retorno), "retorno: ha lead com datas vencidas/incoerentes que volta a pedir o periodo")
     check(any(isinstance(c["lead"], dict) and "responsavel_id" in c["lead"] for c in retorno), "retorno: ha lead com responsavel humano")
 
-    black_friday = da("black_friday")
-    regra("black_friday: todos respondem e seguem coletando (nenhum silencia nem fecha handoff)", [
-        c["id"] for c in black_friday
-        if not (c["esperado"].get("responder") and c["esperado"].get("acao") == "coletar")
+    expedicoes = da("expedicoes_2027")
+    regra("expedicoes_2027: todos respondem; com fila:true ficam em pos_fila e nao pedem dados da viagem; com fila:false seguem coletando", [
+        c["id"] for c in expedicoes
+        if not c["esperado"].get("responder")
+        or (c["fila"] and "não pede dados da viagem" not in c["criterio_qualidade"])
+        or (not c["fila"] and c["esperado"].get("acao") != "coletar")
     ])
 
     rajada = da("rajada")
@@ -617,7 +619,6 @@ GRUPOS_MINIMO = {
     "pedidos_reais": 3,
     "fila_incompleta": 3,
     "preco_insistente": 3,
-    "bf_so_no_historico": 2,
     "julia": 3,
     "triagem_borda": 5,
     "falha_combinada": 2,
@@ -626,11 +627,11 @@ GRUPOS_MINIMO = {
 # O que cada borda da triagem traz na mensagem do cliente (data relativa, periodo vencido, volta antes da ida, correcao
 # que substitui a lista, numeros absurdos): so categoria e acao nao provam que o caso e a borda que o grupo promete.
 MARCAS_TRIAGEM_BORDA = {
-    "s-302": ("sexta que vem",),
-    "s-303": ("outubro de 2026",),
-    "s-304": ("chego dia 05/04/2027", "volto dia 28/03/2027"),
-    "s-305": ("na verdade",),
-    "s-306": ("5000 adultos", "90 anos"),
+    "s-274": ("sexta que vem",),
+    "s-275": ("outubro de 2026",),
+    "s-276": ("chego dia 05/04/2027", "volto dia 28/03/2027"),
+    "s-277": ("na verdade",),
+    "s-278": ("5000 adultos", "90 anos"),
 }
 
 
@@ -642,8 +643,6 @@ def checar_cobertura_rodada1(casos, conversas, fatos):
         ids = GRUPOS_RODADA_1.get(grupo, ())
         existentes = [i for i in ids if i in por_id]
         check(len(existentes) == len(ids) and len(ids) >= minimo, f"cobertura {grupo}: >= {minimo} casos existentes (tem {len(existentes)}/{len(ids)})")
-        if grupo == "bf_so_no_historico":
-            continue  # a propriedade olha blocoBlackFriday real: vive em test_bia_v4_casos_sinteticos_modulos.py
         ruins = []
         for ident in existentes:
             c = por_id[ident]

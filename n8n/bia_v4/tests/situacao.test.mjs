@@ -27,7 +27,7 @@ const ESTADO_EXISTENTE = {
   campos_crm: { nome: 'Maria Teste' },
   apresentacao_necessaria: false,
 };
-const SEM_BLACK_FRIDAY = { ativo: false, relevante: false, texto: null };
+const SEM_EXPEDICOES = { ativo: false, relevante: false, texto: null };
 
 const COLETAR_EMAIL = { acao: 'coletar', motivo: 'triagem_incompleta', proximo_campo: 'email' };
 const HANDOFF_COMPLETO = { acao: 'handoff', motivo: 'triagem_completa', proximo_campo: null };
@@ -43,7 +43,7 @@ const entradaCompleta = (parcial = {}) => ({
   estado: ESTADO_EXISTENTE,
   decisao: COLETAR_EMAIL,
   handoff: SEM_HANDOFF,
-  blackFriday: SEM_BLACK_FRIDAY,
+  expedicoes: SEM_EXPEDICOES,
   agoraISO: AGORA,
   ...parcial,
 });
@@ -148,7 +148,7 @@ test('sem decisão, usa o estado cru da conversa: na_fila_humana vale como pos_f
 });
 
 // ---------------------------------------------------------------------------
-// Apresentação, cliente, data e Black Friday
+// Apresentação, cliente, data e Expedições 2027 (EXP27-01)
 // ---------------------------------------------------------------------------
 
 test('apresentação necessária: manda abrir com a frase de transparência de IA', () => {
@@ -213,13 +213,29 @@ test('data de hoje vem de agoraISO em horário de Brasília', () => {
   }
 });
 
-test('o bloco da Black Friday só entra quando há texto', () => {
-  const texto = 'CAMPANHA BLACK FRIDAY 2026 — VIGENTE AGORA\nAtacama Suave — 6 passeios';
-  const com = montar({ blackFriday: { ativo: true, relevante: true, texto } });
+test('o bloco das Expedições 2027 só entra quando há texto', () => {
+  const texto = 'EXPEDIÇÕES EM GRUPO 2027 — Brasileiros no Atacama\n- Março, 24 a 29/03: EXPEDIÇÃO DE PÁSCOA';
+  const com = montar({ expedicoes: { ativo: true, relevante: true, texto } });
   assert.ok(com.includes(texto), com);
-  const sem = montar({ blackFriday: SEM_BLACK_FRIDAY });
-  assert.doesNotMatch(sem, /Black Friday|BLACK FRIDAY|Atacama Suave/);
-  assert.doesNotMatch(montar({ blackFriday: undefined }), /BLACK FRIDAY/);
+  const sem = montar({ expedicoes: SEM_EXPEDICOES });
+  assert.doesNotMatch(sem, /EXPEDIÇÕES EM GRUPO 2027|EXPEDIÇÃO DE PÁSCOA/);
+  assert.doesNotMatch(montar({ expedicoes: undefined }), /EXPEDIÇÕES EM GRUPO 2027/);
+});
+
+test('o bloco das Expedições 2027 é anexado em qualquer ação, inclusive pos_fila (cliente já na fila)', () => {
+  const texto = 'EXPEDIÇÕES EM GRUPO 2027 — Brasileiros no Atacama\n- Março, 24 a 29/03: EXPEDIÇÃO DE PÁSCOA';
+  const acoes = [
+    ['coletar', COLETAR_EMAIL, SEM_HANDOFF],
+    ['handoff completo', HANDOFF_COMPLETO, HANDOFF_OK],
+    ['handoff que falhou', HANDOFF_PEDIDO, HANDOFF_FALHOU],
+    ['pos_fila', POS_FILA, SEM_HANDOFF],
+  ];
+  for (const [rotulo, decisao, handoff] of acoes) {
+    const s = montar({ decisao, handoff, expedicoes: { ativo: true, relevante: true, texto } });
+    assert.ok(s.endsWith(`\n\n${texto}`), `${rotulo}: o bloco vai ao fim da SITUAÇÃO\n${s}`);
+  }
+  const posFila = montar({ decisao: POS_FILA, expedicoes: { ativo: true, relevante: true, texto } });
+  assert.ok(posFila.includes('JÁ está na fila'), posFila);
 });
 
 // ---------------------------------------------------------------------------
@@ -270,7 +286,7 @@ registrarTestesDeCompatibilidade({
     (m) => m.montarSituacao(entradaCompleta()),
     (m) => m.montarSituacao(entradaCompleta({ estado: ESTADO_NOVO, decisao: HANDOFF_COMPLETO, handoff: HANDOFF_OK })),
     (m) => m.montarSituacao(entradaCompleta({ decisao: HANDOFF_PEDIDO, handoff: HANDOFF_FALHOU })),
-    (m) => m.montarSituacao(entradaCompleta({ decisao: POS_FILA, blackFriday: { ativo: true, relevante: true, texto: 'CAMPANHA BLACK FRIDAY 2026' } })),
+    (m) => m.montarSituacao(entradaCompleta({ decisao: POS_FILA, expedicoes: { ativo: true, relevante: true, texto: 'EXPEDIÇÕES EM GRUPO 2027' } })),
     (m) => m.montarSituacao(),
   ],
 });

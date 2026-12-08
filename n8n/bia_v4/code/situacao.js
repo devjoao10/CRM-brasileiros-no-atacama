@@ -3,8 +3,9 @@
 // Resume em texto, para a redatora, os FATOS já decididos pelo código antes da redação: se o
 // cliente já foi apresentado, o que aconteceu com a fila de atendimento humano (handoff
 // confirmado, falhou, cliente já na fila, triagem ainda em coleta), qual é a próxima informação a
-// pedir e, quando houver, o bloco da Black Friday. A redatora só pode anunciar fila quando este
-// bloco disser que ela existe.
+// pedir e, quando houver, o bloco das Expedições 2027 (EXP27-01), anexado em qualquer ação, inclusive
+// quando o cliente já está na fila. A redatora só pode anunciar fila quando este bloco disser que
+// ela existe.
 //
 // Este arquivo vira (parte de) um Code node do n8n. Por isso: funções puras, sem dependências
 // externas, sem acesso a variáveis do n8n e com nomes de topo prefixados ("situacao...") para não
@@ -146,7 +147,7 @@ function situacaoLinhasFila(dados) {
  * marcador de data/hora do próprio prompt).
  * @param {{conversa: object, estado: object, decisao: {acao: string, motivo: string,
  *   proximo_campo: string|null}, handoff: {executado: boolean, ok: boolean},
- *   blackFriday: {texto: string|null}, agoraISO: string}} entrada
+ *   expedicoes: {texto: string|null}, agoraISO: string}} entrada
  * @returns {string}
  */
 function montarSituacao(entrada) {
@@ -158,9 +159,9 @@ function montarSituacao(entrada) {
   linhas.push(situacaoLinhaApresentacao(dados.estado));
   linhas.push(...situacaoLinhasFila(dados));
 
-  const campanha = situacaoObjeto(dados.blackFriday).texto;
+  const expedicoes = situacaoObjeto(dados.expedicoes).texto;
   const bloco = linhas.join('\n');
-  return typeof campanha === 'string' && campanha.trim() !== '' ? `${bloco}\n\n${campanha.trim()}` : bloco;
+  return typeof expedicoes === 'string' && expedicoes.trim() !== '' ? `${bloco}\n\n${expedicoes.trim()}` : bloco;
 }
 
 // --- exports ---

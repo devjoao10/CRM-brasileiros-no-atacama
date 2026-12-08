@@ -13,7 +13,7 @@ precisam em comum e que nao pode ficar duplicado:
   - o formato da fixture (chaves de topo e de cada caso), que o teste hermetico confere e o de modulos usa para
     saber se pode seguir;
   - a porta Python de estado.js + triagem.js sobre o lead do CRM (faltantes_do_lead) e o fuso de Brasilia;
-  - os registros que a fixture declara (HANDOFF_SEM_PEDIDO_REGEX, REABRE_TRIAGEM, GRUPOS_RODADA_1).
+  - os registros que a fixture declara (HANDOFF_SEM_PEDIDO_REGEX, REABRE_TRIAGEM, GRUPOS_RODADA_1, EXPEDICAO_SEM_GATILHO).
 """
 import datetime
 import json
@@ -35,7 +35,6 @@ CHAVES_CASO = (
 )
 CHAVES_FATOS_TOPO = {"versao", "descricao", "casos"}
 
-FIM_BLACK_FRIDAY = "2026-11-30"  # inclusivo, em America/Sao_Paulo
 DESLOCAMENTO_BRASILIA = datetime.timedelta(hours=3)
 
 
@@ -106,34 +105,37 @@ def preparar_console():
 # regex) exista, e que nenhuma entrada fique obsoleta.
 HANDOFF_SEM_PEDIDO_REGEX = {
     # triagem_completa (22)
-    "s-063": "triagem_completa", "s-064": "triagem_completa", "s-069": "triagem_completa", "s-070": "triagem_completa",
-    "s-074": "triagem_completa", "s-207": "triagem_completa", "s-212": "triagem_completa", "s-213": "triagem_completa",
-    "s-214": "triagem_completa", "s-215": "triagem_completa", "s-220": "triagem_completa", "s-225": "triagem_completa",
-    "s-226": "triagem_completa", "s-237": "triagem_completa", "s-238": "triagem_completa", "s-240": "triagem_completa",
-    "s-242": "triagem_completa", "s-246": "triagem_completa", "s-255": "triagem_completa", "s-260": "triagem_completa",
-    "s-273": "triagem_completa", "s-308": "triagem_completa",
+    "s-037": "triagem_completa", "s-038": "triagem_completa", "s-043": "triagem_completa", "s-044": "triagem_completa",
+    "s-048": "triagem_completa", "s-181": "triagem_completa", "s-186": "triagem_completa", "s-187": "triagem_completa",
+    "s-188": "triagem_completa", "s-189": "triagem_completa", "s-194": "triagem_completa", "s-199": "triagem_completa",
+    "s-200": "triagem_completa", "s-211": "triagem_completa", "s-212": "triagem_completa", "s-214": "triagem_completa",
+    "s-216": "triagem_completa", "s-220": "triagem_completa", "s-229": "triagem_completa", "s-234": "triagem_completa",
+    "s-247": "triagem_completa", "s-280": "triagem_completa",
     # quer_humano (9)
-    "s-090": "quer_humano", "s-091": "quer_humano", "s-161": "quer_humano", "s-168": "quer_humano",
-    "s-169": "quer_humano", "s-171": "quer_humano", "s-172": "quer_humano", "s-183": "quer_humano",
-    "s-187": "quer_humano",
+    "s-064": "quer_humano", "s-065": "quer_humano", "s-135": "quer_humano", "s-142": "quer_humano",
+    "s-143": "quer_humano", "s-145": "quer_humano", "s-146": "quer_humano", "s-157": "quer_humano",
+    "s-161": "quer_humano",
 }
 
 # Casos em que o CRM SOZINHO esta completo, mas a mensagem reabre a triagem (ex.: "na
 # verdade vao 2 criancas", sem idades): a regra "lead completo => handoff" nao se aplica.
-REABRE_TRIAGEM = ("s-071",)
+REABRE_TRIAGEM = ("s-045",)
 
 # Cobertura pedida no review da Task 5a (fix round 1): grupo -> ids. Preenchido junto com a fixture.
 GRUPOS_RODADA_1 = {
-    "terceiros": ("s-281", "s-282", "s-283", "s-284"),
-    "pedidos_reais": ("s-285", "s-286", "s-287"),
-    "julia": ("s-288", "s-289", "s-290"),
-    "fila_incompleta": ("s-291", "s-292", "s-293", "s-294"),
-    "preco_insistente": ("s-295", "s-296", "s-297", "s-298", "s-299"),
-    "bf_so_no_historico": ("s-300", "s-301"),
-    "triagem_borda": ("s-302", "s-303", "s-304", "s-305", "s-306"),
-    "falha_combinada": ("s-307", "s-308"),
-    "mensagem_atipica": ("s-310", "s-311", "s-312"),
+    "terceiros": ("s-255", "s-256", "s-257", "s-258"),
+    "pedidos_reais": ("s-259", "s-260", "s-261"),
+    "julia": ("s-262", "s-263", "s-264"),
+    "fila_incompleta": ("s-265", "s-266", "s-267", "s-268"),
+    "preco_insistente": ("s-269", "s-270", "s-271", "s-272", "s-273"),
+    "triagem_borda": ("s-274", "s-275", "s-276", "s-277", "s-278"),
+    "falha_combinada": ("s-279", "s-280"),
+    "mensagem_atipica": ("s-282", "s-283", "s-284"),
 }
+
+# EXP27-01: unico caso de expedicoes_2027 sem gatilho do bloco (a palavra "pascoa" sozinha nao e a expedicao): fila:false e
+# triagem normal. Nos demais o bloco esta ativo e e relevante (ver test_bia_v4_casos_sinteticos_modulos.py).
+EXPEDICAO_SEM_GATILHO = "s-009"
 
 
 # --- porta Python de estado.js + triagem.js sobre o lead do CRM ----------------

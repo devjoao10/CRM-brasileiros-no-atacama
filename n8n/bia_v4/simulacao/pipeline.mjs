@@ -35,7 +35,7 @@ const { normalizarEntrada, detectarPedidoHumano } = requireCjs('../code/entrada.
 const { montarEstado } = requireCjs('../code/estado.js');
 const { CAMPOS, normalizarCampos, mesclarCampos, camposFaltantes } = requireCjs('../code/triagem.js');
 const { decidirAcao } = requireCjs('../code/decisao.js');
-const { blocoBlackFriday } = requireCjs('../code/black_friday.js');
+const { blocoExpedicoes2027 } = requireCjs('../code/expedicoes_2027.js');
 const { montarSituacao } = requireCjs('../code/situacao.js');
 const { avaliarSaida } = requireCjs('../code/guarda.js');
 
@@ -384,13 +384,13 @@ function calcularDecisao(reg, saidaExtrator, ctx, progresso) {
   }
   progresso.handoff = handoff;
 
-  const blackFriday = blocoBlackFriday({ agoraISO: reg.em, mensagem: entrada.mensagem, historicoTexto: entrada.historico_anterior });
+  const expedicoes = blocoExpedicoes2027({ agoraISO: reg.em, mensagem: entrada.mensagem, historicoTexto: entrada.historico_anterior });
   const situacao = montarSituacao({
     conversa: { na_fila_humana: reg.fila },
     estado: entrada.estado,
     decisao,
     handoff,
-    blackFriday,
+    expedicoes,
     agoraISO: reg.em
   });
 
@@ -406,7 +406,7 @@ function calcularDecisao(reg, saidaExtrator, ctx, progresso) {
     descartados: novos.descartados,
     decisao,
     handoff,
-    bf: { ativo: blackFriday.ativo, relevante: blackFriday.relevante },
+    expedicoes: { ativo: expedicoes.ativo, relevante: expedicoes.relevante },
     situacao,
     incidentes,
     pedido_redacao: {
@@ -509,7 +509,7 @@ function montarResultado(reg, saida, guarda2 = null) {
     decisao: decisao ? decisao.decisao : null,
     faltantes: decisao ? decisao.faltantes : null,
     descartados_n: decisao ? decisao.descartados.length : 0,
-    bf: decisao ? decisao.bf : null,
+    expedicoes: decisao ? decisao.expedicoes : null,
     redator: decisao ? decisao.pedido_redacao.tipo : null,
     guarda1: guarda ? guarda.passada1 : null,
     guarda2,

@@ -1,5 +1,5 @@
 // BIA-RESILIENCIA-01 — 10 Situação para o redator: os fatos que o código já decidiu (cliente,
-// apresentação, fila e handoff, próximo dado, Black Friday) no bloco SITUAÇÃO ATUAL.
+// apresentação, fila e handoff, próximo dado, Expedições 2027) no bloco SITUAÇÃO ATUAL.
 // modulos: situacao.js
 // auxiliares: noSemChaves
 const entrada = $('01 Normalizar entrada').first().json;
@@ -16,7 +16,7 @@ const situacao = montarSituacao({
   estado: estadoNo.estado,
   decisao,
   handoff,
-  blackFriday: estadoNo.black_friday,
+  expedicoes: estadoNo.expedicoes_2027,
   agoraISO: entrada.agora_iso
 });
 return [{

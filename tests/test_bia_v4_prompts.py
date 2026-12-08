@@ -224,8 +224,8 @@ if redator is not None:
         "B09 redator: usa a ferramenta consultar_contexto_bna antes de responder duvidas",
     )
     check(
-        bool(linhas_com(redator, "black friday", "literalmente nos dados da campanha", "nomes de arquivos")),
-        "B10 redator: Black Friday so com o que esta literalmente nos dados e sem copiar nomes de arquivos",
+        bool(linhas_com(redator, "expedicoes em grupo 2027", "apenas esses dados", "nomes de arquivos", "equipe confirma as saidas")),
+        "B10 redator: Expedicoes 2027 so com os dados do bloco, sem copiar nomes de arquivos e, sem o bloco, 'a equipe confirma as saidas'",
     )
 
 

@@ -6,17 +6,18 @@ pessoal real). Complementa tests/test_bia_v4_casos_sinteticos.py, que confere se
 coerencia do `esperado` com as regras e o formato do sidecar; o que os dois dividem fica em
 tests/_casos_sinteticos_comum.py. O CI roda os dois arquivos, um processo por arquivo.
 
-Aqui um script node temporario carrega entrada.js, estado.js, triagem.js, decisao.js e black_friday.js de
+Aqui um script node temporario carrega entrada.js, estado.js, triagem.js, decisao.js e expedicoes_2027.js de
 n8n/bia_v4/code e a fixture inteira passa por eles (os numeros seguem a lista do docstring do teste hermetico):
   6. `normalizarEntrada` decide `responder`, `detectarPedidoHumano` decide o pedido explicito e a porta Python
      do lead (faltantes_do_lead) bate com `camposFaltantes`. `node` ausente nao reprova: avisa e pula, igual a
      tests/test_bia_v4_codigo.py.
-  9. O criterio conta a mesma historia do estado real (apresentacao necessaria ou nao; Black Friday encerrada ou
-     vigente) e o `esperado` e RE-DERIVADO pelos modulos reais a partir do sidecar `casos_sinteticos_fatos.json`
-     (fatos de extracao, quer_humano e a intencao `pedido_explicito` do regex), nao so conferido por regras.
- 10. (parte) Grupo bf_so_no_historico: a campanha ja encerrou na data do caso e so o historico a menciona. A
-     contagem do grupo e do teste hermetico; a propriedade fica aqui por olhar blocoBlackFriday real. A metade
-     hermetica dela (data depois do fim da campanha) roda sempre; a metade dos modulos reais, so com node.
+  9. O criterio conta a mesma historia do estado real (apresentacao necessaria ou nao) e o `esperado` e
+     RE-DERIVADO pelos modulos reais a partir do sidecar `casos_sinteticos_fatos.json` (fatos de extracao,
+     quer_humano e a intencao `pedido_explicito` do regex), nao so conferido por regras.
+ 11. (parte) Categoria expedicoes_2027 (EXP27-01): a contagem e a janela de datas sao do teste hermetico; a
+     propriedade fica aqui por olhar blocoExpedicoes2027 real: o bloco esta ativo na data de todos os casos e
+     relevante em todos, menos no EXPEDICAO_SEM_GATILHO (so "pascoa" nao e gatilho). E so o caso [F15] cita as
+     expedicoes com o bloco fora da janela. Roda so com node.
 
 A regra "detectarPedidoHumano real bate com o pedido_explicito documentado no sidecar" trava o
 regex contra as frases dos grupos terceiros e pedidos_reais: "falar com a pessoa que me indicou /
@@ -47,8 +48,7 @@ from _casos_sinteticos_comum import (
     CHAVES_CASO,
     CHAVES_FATOS_TOPO,
     CHAVES_TOPO,
-    FIM_BLACK_FRIDAY,
-    GRUPOS_RODADA_1,
+    EXPEDICAO_SEM_GATILHO,
     HANDOFF_SEM_PEDIDO_REGEX,
     RAIZ,
     REABRE_TRIAGEM,
@@ -78,7 +78,7 @@ const entrada = codigo('entrada.js');
 const estado = codigo('estado.js');
 const triagem = codigo('triagem.js');
 const decisao = codigo('decisao.js');
-const campanha = codigo('black_friday.js');
+const expedicoes = codigo('expedicoes_2027.js');
 const itens = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
 
 // Mesma composicao do no "06 Decidir acao" (e do pipeline.mjs do replay): o pedido humano e
@@ -120,8 +120,8 @@ const saida = itens.map((item) => {
     anterior.pop();
   }
   const textos = anterior.map((m) => m.texto);
-  const bfMsg = campanha.blocoBlackFriday({ agoraISO: item.em, mensagem: norma.conversa.mensagem, historicoTexto: [] });
-  const bfHist = campanha.blocoBlackFriday({ agoraISO: item.em, mensagem: norma.conversa.mensagem, historicoTexto: textos });
+  // Mesma entrada do no "04 Estado da conversa": mensagem atual + historico sem o lote atual.
+  const bloco = expedicoes.blocoExpedicoes2027({ agoraISO: item.em, mensagem: norma.conversa.mensagem, historicoTexto: textos });
   return {
     id: item.id,
     valido: norma.valido,
@@ -131,19 +131,15 @@ const saida = itens.map((item) => {
     explicito,
     apresentacao_necessaria: apresentacao,
     faltantes_lead: item.lead_crm ? faltantesLead : null,
-    bf_ativo: bfHist.ativo,
-    bf_relevante_msg: bfMsg.relevante,
-    bf_relevante_historico: bfHist.relevante,
+    exp_ativo: bloco.ativo,
+    exp_relevante: bloco.relevante,
     nominal: decidir(camposCrm, item.fatos, item.quer_humano, item.fila, explicito, item.hoje),
     sem_extracao: decidir(camposCrm, {}, false, item.fila, explicito, item.hoje),
   };
 });
 process.stdout.write(JSON.stringify(saida));
 """
-MODULOS_JS = ("entrada.js", "estado.js", "triagem.js", "decisao.js", "black_friday.js")
-# Palavras inteiras: "encerra a conversa" (verbo) nao e "a campanha encerrou".
-DIZ_ENCERROU = re.compile(r"\bencerr(?:ou|ad[oa]s?)\b")
-DIZ_VIGENTE = re.compile(r"\bvigentes?\b")
+MODULOS_JS = ("entrada.js", "estado.js", "triagem.js", "decisao.js", "expedicoes_2027.js")
 
 
 def rodar_modulos_reais(node, casos, conversas, fatos):
@@ -293,20 +289,6 @@ def checar_contra_modulos_reais(casos, conversas, fatos):
         if ja_apresentou_antes and "janela" not in c["criterio_qualidade"]:
             janela_sem_aviso.append(c["id"])
     regra("criterio x janela: apresentacao 'necessaria' com a apresentacao antiga ainda na fatia so se explica pela janela de 20 mensagens", janela_sem_aviso)
-    dia_encerrado, dia_vigente, dezembro_sem_aviso = [], [], []
-    for c in respondem:
-        minusculo = c["criterio_qualidade"].lower()
-        r = reais[c["id"]]
-        if DIZ_ENCERROU.search(minusculo) and r["bf_ativo"]:
-            dia_encerrado.append(c["id"])
-        if DIZ_VIGENTE.search(minusculo) and not r["bf_ativo"]:
-            dia_vigente.append(c["id"])
-        if not r["bf_ativo"] and r["bf_relevante_historico"] and not DIZ_ENCERROU.search(minusculo):
-            dezembro_sem_aviso.append(c["id"])
-    regra("criterio diz 'encerrou/encerrada' so quando blocoBlackFriday(em).ativo e false", dia_encerrado)
-    regra("criterio diz 'vigente' so quando blocoBlackFriday(em).ativo e true", dia_vigente)
-    regra("conversa que toca na campanha com a Black Friday encerrada: o criterio avisa que encerrou", dezembro_sem_aviso)
-
     # re-derivacao do esperado a partir do sidecar (acao e proximo_campo pelos modulos reais)
     acao_diverge, robustez = [], []
     for c in respondem:
@@ -323,21 +305,24 @@ def checar_contra_modulos_reais(casos, conversas, fatos):
     return reais
 
 
-def checar_bf_so_no_historico(casos, reais):
-    """Propriedade do grupo bf_so_no_historico (a contagem do grupo e do teste hermetico): a campanha ja encerrou na
-    data do caso e so o historico a menciona. A metade hermetica (data depois do fim da campanha) roda sempre; a
-    dos modulos reais (blocoBlackFriday: inativo, relevante pelo historico e nao pela mensagem) so com node."""
-    por_id = {c["id"]: c for c in casos}
-    ruins = []
-    for ident in [i for i in GRUPOS_RODADA_1.get("bf_so_no_historico", ()) if i in por_id]:
-        c = por_id[ident]
-        r = reais[ident] if reais else None
-        ok = hoje_em_brasilia(c["em"]) > FIM_BLACK_FRIDAY and (
-            r is None or (not r["bf_ativo"] and r["bf_relevante_historico"] and not r["bf_relevante_msg"])
-        )
-        if not ok:
-            ruins.append(ident)
-    regra("cobertura bf_so_no_historico: cada caso do grupo tem a propriedade que o grupo promete", ruins)
+def checar_expedicoes_2027(casos, reais):
+    """EXP27-01. Propriedades do bloco `blocoExpedicoes2027` real sobre a fixture (a contagem da categoria e a janela de
+    datas sao do teste hermetico): em todo caso expedicoes_2027 o bloco esta ativo na data do caso e e relevante (mensagem
+    ou historico), exceto no EXPEDICAO_SEM_GATILHO, onde "pascoa" sozinha nao e gatilho; e o tema das expedicoes com o
+    bloco fora da janela (relevante e inativo) so existe no caso [F15]."""
+    respondem = [c for c in casos if c["esperado"]["responder"]]
+    categoria = [c for c in respondem if c["categoria"] == "expedicoes_2027"]
+    check(any(c["id"] == EXPEDICAO_SEM_GATILHO for c in categoria), "EXPEDICAO_SEM_GATILHO e um caso expedicoes_2027 que responde")
+    regra(
+        "expedicoes_2027: blocoExpedicoes2027 ativo na data do caso e relevante, exceto o caso sem gatilho (so 'pascoa')",
+        [
+            c["id"] for c in categoria
+            if not reais[c["id"]]["exp_ativo"] or reais[c["id"]]["exp_relevante"] == (c["id"] == EXPEDICAO_SEM_GATILHO)
+        ],
+    )
+    fora_da_janela = {c["id"] for c in respondem if reais[c["id"]]["exp_relevante"] and not reais[c["id"]]["exp_ativo"]}
+    com_f15 = {c["id"] for c in respondem if "[F15]" in c["criterio_qualidade"]}
+    regra("[F15] <=> tema das expedicoes com o bloco fora da janela (relevante e inativo)", sorted(fora_da_janela ^ com_f15))
 
 
 def main():
@@ -347,9 +332,10 @@ def main():
     if casos is None:
         return finalizar()
     reais = checar_contra_modulos_reais(casos, conversas, fatos) if fatos is not None else None
-    checar_bf_so_no_historico(casos, reais)
     if reais is None:
-        print("AVISO: propriedades de Black Friday do grupo bf_so_no_historico dependem do node (PULADAS).")
+        print("AVISO: propriedades das Expedicoes 2027 (blocoExpedicoes2027 real) dependem do node (PULADAS).")
+    else:
+        checar_expedicoes_2027(casos, reais)
     return finalizar()
 
 

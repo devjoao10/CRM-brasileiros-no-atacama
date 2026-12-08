@@ -1,7 +1,7 @@
 """
 BIA-RESILIENCIA-01 — roda os testes JS do BIA V4 dentro da suite Python.
 
-Os módulos de `n8n/bia_v4/code/` (entrada, triagem, decisão, estado, Black Friday,
+Os módulos de `n8n/bia_v4/code/` (entrada, triagem, decisão, estado, Expedições 2027,
 situação e guarda de saída) são JS puro que o build transforma em Code nodes do n8n.
 Os testes deles usam `node:test` (`n8n/bia_v4/tests/*.test.mjs`). O CI só executa
 `python tests/test_*.py`, então este arquivo é a ponte: sem ele nada exerceria a

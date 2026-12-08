@@ -44,7 +44,7 @@ return [{
     agora_iso: agora.agoraISO,
     hoje_iso: agora.hojeISO,
     data_hora_texto: agora.dataHoraTexto,
-    // Histórico SEM o lote atual: marcador HISTORICO dos prompts e janela da Black Friday no 04.
+    // Histórico SEM o lote atual: marcador HISTORICO dos prompts e gatilho do bloco Expedições 2027 no 04.
     historico_anterior: historicoAnterior,
     historico_prompt: noHistoricoParaPrompt(historicoAnterior),
     mensagem_prompt: noSemChaves(conversa.mensagem),

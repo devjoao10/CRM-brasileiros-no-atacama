@@ -1,6 +1,6 @@
 // BIA-RESILIENCIA-01 — 04 Estado da conversa: lead do CRM (existente, novo ou indisponível),
-// necessidade de apresentação e bloco Black Friday (só quando vigente e relevante).
-// modulos: estado.js, black_friday.js
+// necessidade de apresentação e bloco Expedições 2027 (só quando vigente e relevante; EXP27-01).
+// modulos: estado.js, expedicoes_2027.js
 // auxiliares: noResumoErro, noSemChaves
 // "campo: valor" por linha do que o CRM já sabe, para o extrator ("nenhum" se nada).
 function noDadosConhecidos(campos) {
@@ -16,8 +16,8 @@ return [{
   json: {
     ok: true,
     estado,
-    // Janela da campanha: mensagem atual + histórico SEM o lote atual (o mesmo do marcador HISTORICO).
-    black_friday: blocoBlackFriday({ agoraISO: entrada.agora_iso, mensagem: entrada.conversa.mensagem, historicoTexto: entrada.historico_anterior }),
+    // Gatilho do bloco: mensagem atual + histórico SEM o lote atual (o mesmo do marcador HISTORICO).
+    expedicoes_2027: blocoExpedicoes2027({ agoraISO: entrada.agora_iso, mensagem: entrada.conversa.mensagem, historicoTexto: entrada.historico_anterior }),
     dados_conhecidos_prompt: noDadosConhecidos(estado.campos_crm),
     // Só para o incidente de CRM indisponível: código HTTP e erro resumido, nunca a URL (tem o telefone).
     crm_http: Number.isFinite(codigoHttp) ? codigoHttp : null,
