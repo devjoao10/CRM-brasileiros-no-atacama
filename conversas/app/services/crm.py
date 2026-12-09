@@ -418,10 +418,12 @@ async def sync_responsavel_to_crm(
             old_name = "Agente IA" if old_resp is None else str(old_resp)
             new_name = "Agente IA" if responsavel_id is None else str(responsavel_id)
             import json
+            # EXP27-01: CURRENT_TIMESTAMP, nao NOW() — mesmo valor no PostgreSQL, e e o que
+            # deixa o roteamento da expedicao fechar tambem no SQLite do desenvolvimento.
             db.execute(
                 text(
                     "INSERT INTO lead_history (lead_id, evento, descricao, dados, created_at) "
-                    "VALUES (:lid, 'responsavel_changed', :desc, :dados, NOW())"
+                    "VALUES (:lid, 'responsavel_changed', :desc, :dados, CURRENT_TIMESTAMP)"
                 ),
                 {
                     "lid": lead_id,
@@ -618,11 +620,14 @@ async def auto_create_lead_in_crm(
                     else "configure DEFAULT_FUNNEL_ID ou DEFAULT_FUNNEL_NOME",
                 )
             else:
+                # EXP27-01: com `funnel_nome` o log diz QUAL funil foi pedido; sem ele, a
+                # mensagem e a de sempre.
                 logger.error(
-                    "AMBIGUIDADE: %s funis ATIVOS normalizam para o mesmo nome "
+                    "AMBIGUIDADE: %s funis ATIVOS normalizam para o mesmo nome%s "
                     "(ids %s). O lead %s sera criado SEM funil — renomeie para "
                     "desambiguar.",
-                    len(candidatos), sorted(f.id for f in candidatos), lead_id,
+                    len(candidatos), f" {nome_do_funil!r}" if funnel_nome else "",
+                    sorted(f.id for f in candidatos), lead_id,
                 )
 
         if funnel_row:

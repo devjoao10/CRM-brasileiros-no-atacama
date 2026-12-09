@@ -26,7 +26,7 @@ from app.models.auto_reply import AutoReply, BusinessHours
 from app.models.api_config import ApiConfig
 from app.services import whatsapp
 from app.services import crm as crm_service
-from app.services import expedicoes
+from app.services import expedicoes_roteamento
 from app.services import variables as variables_service
 from app.services.atendimento import aplicar_estado_humano
 from app.services.outbound import (
@@ -823,19 +823,19 @@ async def _process_incoming_message(msg: dict, value: dict, db: Session):
 
     # EXP27-01: expedicao citada pelo cliente decide o funil do lead novo e o
     # roteamento para a responsavel das expedicoes — decisao do codigo, nunca da Bia.
-    expedicao = expedicoes.expedicao_pendente(conversation, db)
+    expedicao = expedicoes_roteamento.expedicao_pendente(conversation, db)
 
     # ─── CRM Auto-Link: vincular conversa ao lead do CRM ───
     if is_new_conversation or (conversation.lead_id is None or conversation.lead_id <= 0):
         linked = await crm_service.auto_link_conversation(
             conversation, db,
-            funnel_nome=expedicoes.FUNIL_EXPEDICOES if expedicao else None,
+            funnel_nome=expedicoes_roteamento.funil_do_lead_novo(conversation, expedicao),
         )
         if linked:
             logger.info(f"Conversa auto-vinculada ao lead CRM #{conversation.lead_id}")
 
     if expedicao:
-        await expedicoes.rotear_expedicao(conversation, expedicao, db)
+        await expedicoes_roteamento.rotear_expedicao(conversation, expedicao, db)
 
     # AUDIT-2026-08-W1D (F7): `opens_window` ja dizia que reagir NAO reabre a
     # janela, mas a resposta automatica e o encaminhamento a Bia rodavam assim
