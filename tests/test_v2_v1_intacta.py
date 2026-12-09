@@ -107,7 +107,7 @@ _PROTEGIDOS = (
     # funil do lead NOVO sai de `expedicoes_roteamento.funil_do_lead_novo` (conversa livre
     # ou da vendedora vai para o funil das expedicoes; conversa de outra pessoa fica no
     # funil padrao) e, depois do vinculo, `expedicoes_roteamento.rotear_expedicao` entrega
-    # a conversa a vendedora, na fila e com a Bia LIGADA. Nada sai para o cliente neste passo.
+    # a conversa a vendedora, na fila e sem desligar a Bia. Nada sai para o cliente neste passo.
     # Nenhuma referencia as colunas da V2 — a Familia B.1 continua verde.
     (CONVERSAS_DIR / "app/routers/webhook.py",
      "3aeace1fff2ae1c377f4196911002bd66d672f8704e0b82640a57f4106c2c6cc"),

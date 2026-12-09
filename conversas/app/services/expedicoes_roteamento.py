@@ -17,7 +17,9 @@ guarda o id da ultima mensagem recebida ja tratada; `expedicao_pendente` ignora 
 vem antes dele. Assim a conversa que a vendedora devolve a Bia nao volta sozinha para
 ela (a mencao antiga ja foi tratada), uma mencao NOVA volta, e uma falha deixa o
 marcador sem gravar, entao a proxima mensagem refaz tudo. O marcador e o ULTIMO passo
-de `rotear_expedicao`, na mesma transacao que atribui a conversa.
+de `rotear_expedicao`, na mesma transacao que atribui a conversa. Duas mensagens em
+voo podem passar por `expedicao_pendente` com a MESMA mencao: quem pega a trava da
+conversa depois le o marcador de novo e, se a mencao ja foi tratada, nao escreve nada.
 
 CONVERSA QUE JA TEM OUTRA PESSOA
 --------------------------------
@@ -30,10 +32,12 @@ entre o primeiro olhar e a escrita.
 import json
 import logging
 import os
+import traceback
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.auth import User
@@ -71,7 +75,7 @@ def _hoje_em_brasilia() -> date:
     return datetime.now(timezone.utc).astimezone(FUSO_BRASILIA).date()
 
 
-def _message_id_do_marcador(dados) -> int | None:
+def _message_id_do_marcador(dados: dict | str | None) -> int | None:
     """`message_id` gravado no marcador. `dados` e coluna JSON: o PostgreSQL devolve dict,
     o SQLite devolve str."""
     if isinstance(dados, str):
@@ -93,6 +97,43 @@ def _ultima_mensagem_tratada(db: Session, lead_id: int) -> int | None:
         {"lid": lead_id, "evento": EVENTO_MARCADOR},
     ).fetchone()
     return _message_id_do_marcador(marcador.dados) if marcador else None
+
+
+# Raiz do pacote `app` (conversas/app na arvore, /app/app na imagem): um frame sob ela e codigo nosso.
+_RAIZ_APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace("\\", "/") + "/"
+
+
+def _diagnostico(e: Exception) -> str:
+    """
+    O que localiza uma falha inesperada sem vazar dado: a classe, o arquivo:linha e a funcao do frame
+    mais interno do NOSSO codigo e, se o banco falhou, a classe do driver e o pgcode (SQLSTATE).
+
+    O frame mais interno de um erro de banco e o do SQLAlchemy, que nao diz qual consulta falhou: vale o
+    mais interno sob `_RAIZ_APP` (caminho com / ou \\) e so sem nenhum frame nosso vale o mais interno de todos.
+
+    NUNCA `str(e)` nem a linha de codigo: a mensagem do driver carrega o SQL e seus parametros, e o
+    texto de uma excecao pode trazer o que o cliente escreveu.
+    """
+    onde = ""
+    quadros = traceback.extract_tb(e.__traceback__)
+    if quadros:
+        frame = next(
+            (q for q in reversed(quadros) if q.filename.replace("\\", "/").startswith(_RAIZ_APP)), quadros[-1]
+        )
+        onde = f" em {os.path.basename(frame.filename)}:{frame.lineno} {frame.name}"
+    driver = ""
+    if isinstance(e, DBAPIError):
+        driver = f"; driver {type(e.orig).__name__}, pgcode {getattr(e.orig, 'pgcode', None)}"
+    return f"{type(e).__name__}{onde}{driver}"
+
+
+def _desfazer_transacao(db: Session) -> None:
+    """`db.rollback()` que nunca levanta: os catch-all abaixo prometem nao quebrar o webhook, e um
+    rollback que falha (conexao caida) nao pode desfazer a promessa. So a classe da excecao vai ao log."""
+    try:
+        db.rollback()
+    except Exception as e:
+        logger.error("Roteamento de expedicao 2027: o rollback da sessao falhou (%s).", type(e).__name__)
 
 
 def expedicao_pendente(
@@ -134,12 +175,12 @@ def expedicao_pendente(
                     return None
         return ExpedicaoPendente(deteccao, max(m.id for m in recebidas))
     except Exception as e:
-        db.rollback()
-        # So o tipo da excecao: a mensagem do driver carrega o SQL e seus parametros.
+        # Sem o texto da excecao: a mensagem do driver carrega o SQL e seus parametros.
         logger.error(
             "Deteccao de expedicao 2027 falhou ao ler o historico (%s); a conversa segue "
-            "sem roteamento e a proxima mensagem refaz.", type(e).__name__,
+            "sem roteamento e a proxima mensagem refaz.", _diagnostico(e),
         )
+        _desfazer_transacao(db)
         return None
 
 
@@ -250,7 +291,11 @@ def _dar_por_tratada_sem_mudar(
     return False
 
 
-async def _rotear(conversation: Conversation, pendente: ExpedicaoPendente, db: Session) -> bool:
+async def _rotear(
+    conversation: Conversation, conversa_id: int, pendente: ExpedicaoPendente, db: Session
+) -> bool:
+    """`conversa_id` e o de `conversation.id` lido ANTES de qualquer commit: depois dele o objeto
+    expira e ler o id de novo vira uma consulta (que pode falhar ja com tudo commitado)."""
     responsavel_id = _responsavel_configurado()
     if responsavel_id is None:
         return False
@@ -284,19 +329,29 @@ async def _rotear(conversation: Conversation, pendente: ExpedicaoPendente, db: S
     if not crm.add_lead_to_funnel(lead_id, FUNIL_EXPEDICOES, db):
         logger.error("Roteamento de expedicao 2027 parou: o lead %s nao entrou no funil.", lead_id)
         return False
-    for posicao, (nome, cor) in enumerate(tags_da_deteccao(pendente.deteccao), start=1):
+    for nome, cor in tags_da_deteccao(pendente.deteccao):
         if not crm.add_tag_to_lead(lead_id, nome, cor, db):
-            # Sem o nome da etiqueta: ela repete o que o cliente escreveu.
             logger.error(
-                "Roteamento de expedicao 2027 parou: a etiqueta %s do lead %s nao foi aplicada.",
-                posicao, lead_id,
+                "Roteamento de expedicao 2027 parou: a etiqueta %r do lead %s nao foi aplicada.",
+                nome, lead_id,
             )
             return False
 
-    # O fim, numa transacao so: dono no CRM, conversa na fila com a Bia LIGADA, marcador.
+    # O fim, numa transacao so: dono no CRM, conversa na fila sem desligar a Bia, marcador.
     # Com a conversa travada: quem assumiu nos commits acima e visto aqui, e quem tentar
     # assumir daqui em diante espera a nossa transacao acabar.
+    # Invariante: nenhum await que suspenda entre a trava e o commit (sync_responsavel_to_crm hoje nao suspende).
     _travar_conversa(db, conversation)
+    tratada_ate = _ultima_mensagem_tratada(db, lead_id)
+    if tratada_ate is not None and tratada_ate >= pendente.ate_mensagem_id:
+        # Duas mensagens em voo passaram por `expedicao_pendente` com a mesma mencao e o outro
+        # roteamento, que pegou a trava antes, ja commitou o marcador: nada a escrever aqui.
+        logger.info(
+            "Expedicao 2027 na conversa %s: a mencao ate a mensagem %s ja foi tratada por outro "
+            "roteamento; nada muda.", conversa_id, pendente.ate_mensagem_id,
+        )
+        db.rollback()   # nao escreveu nada: so solta a trava
+        return False
     if _atendida_por_outro(conversation, responsavel_id):
         return _dar_por_tratada_sem_mudar(conversation, lead_id, pendente, db)
     if not await crm.sync_responsavel_to_crm(lead_id, responsavel_id, db):
@@ -318,7 +373,7 @@ async def _rotear(conversation: Conversation, pendente: ExpedicaoPendente, db: S
     db.commit()
     logger.info(
         "Expedicao 2027: conversa %s roteada para o usuario #%s (lead %s).",
-        conversation.id, responsavel.id, lead_id,
+        conversa_id, responsavel.id, lead_id,
     )
     return True
 
@@ -328,21 +383,23 @@ async def rotear_expedicao(
 ) -> bool:
     """
     Poe o lead no funil das expedicoes, aplica as etiquetas e entrega a conversa a vendedora
-    (`EXPEDICOES_RESPONSAVEL_ID`) na fila, com a Bia LIGADA. True so se roteou.
+    (`EXPEDICOES_RESPONSAVEL_ID`) na fila, sem desligar a Bia. True so se roteou.
 
     Nunca levanta e nunca manda mensagem ao cliente. Qualquer falha antes do ultimo passo
     deixa a conversa SEM atribuicao e sem marcador: ERROR no log e a proxima mensagem refaz.
     Conversa que ja esta com OUTRA pessoa — vista no inicio ou com a linha travada, no fim —:
-    nada muda na conversa, a mencao e dada como tratada, False.
+    nada muda na conversa, a mencao e dada como tratada, False. Mencao que outro roteamento
+    ja tratou (o marcador, lido com a linha travada): nada e escrito, False.
     """
     conversa_id = None
     try:
         conversa_id = conversation.id
-        return await _rotear(conversation, pendente, db)
+        return await _rotear(conversation, conversa_id, pendente, db)
     except Exception as e:
-        db.rollback()
+        # Sem o texto da excecao: a mensagem do driver carrega o SQL e seus parametros.
         logger.error(
             "Roteamento de expedicao 2027 da conversa %s falhou (%s); nada foi atribuido e "
-            "a proxima mensagem refaz.", conversa_id, type(e).__name__,
+            "a proxima mensagem refaz.", conversa_id, _diagnostico(e),
         )
+        _desfazer_transacao(db)
         return False

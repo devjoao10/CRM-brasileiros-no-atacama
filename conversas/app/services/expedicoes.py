@@ -25,9 +25,9 @@ ela — funil, etiquetas, dono do lead e fila da conversa — mora em
 """
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
-from typing import Iterable
 
 FUNIL_EXPEDICOES = "Expedições 2027"
 
