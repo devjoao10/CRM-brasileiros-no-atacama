@@ -131,7 +131,7 @@ test('detalhes do Carnaval: roteiro dia a dia, Casa Amma, inclui, não inclui, c
 test('o bloco não tem valor, moeda, percentual, parcela nem condição de pagamento nos dados', () => {
   const { texto } = bloco('2026-12-01');
   assert.doesNotMatch(texto, /R\$|US\$|\bCLP\b|\bUSD\b|\breais\b|%/i);
-  assert.doesNotMatch(texto, /\d+ ?x/i, 'parcela ("10x") ou multiplicador');
+  assert.doesNotMatch(texto.replace(LINK_MATERIAL_EXPEDICOES, ''), /\d+ ?x/i, 'parcela ("10x") ou multiplicador (fora o link do material, um ID opaco)');
   const semRegras = texto.split('\n').filter((linha) => linha !== LINHA_REGRAS).join('\n');
   assert.doesNotMatch(semRegras, /\bpix\b|sem juros|parcel|desconto|\bpre[cç]o|\bvalor(?:es)?\b|reembolso/i);
 });
@@ -205,7 +205,7 @@ test('expMontarTexto: a linha do material só entra com link não vazio', () => 
   assert.doesNotMatch(expMontarTexto(EXPEDICOES_2027, '2026-12-01', '   '), /Material completo/);
   const linkDeTeste = 'https://drive.google.com/x';
   const com = expMontarTexto(EXPEDICOES_2027, '2026-12-01', linkDeTeste);
-  const linhaMaterial = `Material completo das expedições: ${linkDeTeste} (envie quando o cliente pedir o material, o PDF ou o roteiro completo).`;
+  const linhaMaterial = `Material completo das expedições: ${linkDeTeste} (pasta com os PDFs do calendário 2027 e do roteiro do Céus do Carnaval). Envie este link na sua primeira resposta sobre as expedições e de novo quando o cliente pedir o material, o PDF ou o roteiro; fora isso, não repita.`;
   assert.equal(com.split('\n').at(-1), linhaMaterial);
   assert.equal(com.replace(`\n${linhaMaterial}`, ''), sem, 'o link só acrescenta a linha final');
 });
