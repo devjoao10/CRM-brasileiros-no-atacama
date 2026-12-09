@@ -30,6 +30,8 @@ das expedições na Bia V4 e JS da LP do calendário. **Sem migration; `app/` (C
   (pedido do dono, 2026-12-08).
 - Divergência com o spec: "(409 = já está)" supõe HTTP; o código escreve SQL direto e "já está no funil" é sucesso.
 - Divergência com o spec: "Bia ligada" vira `desligar_bia=False` (CONV-BIA-FILA-01): preserva o flag, **nunca religa**.
+- Divergência com o spec: o bloco da Bia V4 não liga por "qualquer item do histórico"; conta só a mensagem atual e os
+  itens do cliente, a mesma regra do Conversas, que só roteia por mensagem recebida.
 
 ### Bia V4 (`n8n/bia_v4/`)
 - `code/black_friday.js` virou `code/expedicoes_2027.js`: calendário das 10 saídas e detalhes do Carnaval, **sem valor,
