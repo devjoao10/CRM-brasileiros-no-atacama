@@ -18,6 +18,11 @@ n8n/bia_v4/code e a fixture inteira passa por eles (os numeros seguem a lista do
      propriedade fica aqui por olhar blocoExpedicoes2027 real: o bloco esta ativo na data de todos os casos e
      relevante em todos, menos no EXPEDICAO_SEM_GATILHO (so "pascoa" nao e gatilho). E so o caso [F15] cita as
      expedicoes com o bloco fora da janela. Roda so com node.
+ 12. Vocabulario das Expedicoes 2027 (EXP27-01), independente da fixture: os apelidos por expedicao e as frases
+     genericas que ligam o bloco da Bia (EXPEDICOES_2027, em expedicoes_2027.js) sao os MESMOS que o Conversas usa
+     para rotear o lead (APELIDOS_EXPEDICAO e FRASES_GENERICAS em conversas/app/services/expedicoes.py). O lado Python
+     e lido como texto, por ast: este teste roda no ambiente do CRM e nao pode importar o pacote `app` do Conversas.
+     Acrescentar, tirar ou mudar de expedicao um apelido ou uma frase em UM lado so reprova. Roda so com node.
 
 A regra "detectarPedidoHumano real bate com o pedido_explicito documentado no sidecar" trava o
 regex contra as frases dos grupos terceiros e pedidos_reais: "falar com a pessoa que me indicou /
@@ -36,6 +41,7 @@ Roda standalone:  python tests/test_bia_v4_casos_sinteticos_modulos.py [casos.js
 Os argumentos opcionais (os mesmos do teste hermetico) existem para teste de mutacao. Fixture ou sidecar
 ilegiveis ou fora do formato reprovam aqui uma vez so; o detalhe e do teste hermetico.
 """
+import ast
 import json
 import pathlib
 import re
@@ -66,6 +72,9 @@ from _casos_sinteticos_comum import (
 
 PASTA_CODIGO_JS = RAIZ / "n8n" / "bia_v4" / "code"
 LIMITE_NODE_SEGUNDOS = 120
+ARQUIVO_EXPEDICOES_JS = PASTA_CODIGO_JS / "expedicoes_2027.js"
+ARQUIVO_EXPEDICOES_CONVERSAS = RAIZ / "conversas" / "app" / "services" / "expedicoes.py"
+NOMES_VOCABULARIO_CONVERSAS = ("APELIDOS_EXPEDICAO", "FRASES_GENERICAS")
 
 
 # --- script que roda os modulos reais do n8n (so se houver node) ----------------
@@ -119,9 +128,9 @@ const saida = itens.map((item) => {
   for (let k = item.msg.split('\n').length; k > 0 && anterior.length && anterior[anterior.length - 1].papel === 'cliente'; k -= 1) {
     anterior.pop();
   }
-  const textos = anterior.map((m) => m.texto);
-  // Mesma entrada do no "04 Estado da conversa": mensagem atual + historico sem o lote atual.
-  const bloco = expedicoes.blocoExpedicoes2027({ agoraISO: item.em, mensagem: norma.conversa.mensagem, historicoTexto: textos });
+  // Mesma entrada do no "04 Estado da conversa": mensagem atual + historico sem o lote atual, com o `papel` de cada
+  // item (so o que o cliente escreveu liga o bloco; achatar em textos faria a fala da Bia ligar).
+  const bloco = expedicoes.blocoExpedicoes2027({ agoraISO: item.em, mensagem: norma.conversa.mensagem, historicoTexto: anterior });
   return {
     id: item.id,
     valido: norma.valido,
@@ -325,8 +334,108 @@ def checar_expedicoes_2027(casos, reais):
     regra("[F15] <=> tema das expedicoes com o bloco fora da janela (relevante e inativo)", sorted(fora_da_janela ^ com_f15))
 
 
+# --- vocabulario das Expedicoes 2027: JS x Conversas (EXP27-01) ------------------------
+SCRIPT_VOCABULARIO_NODE = r"""
+const path = require('path');
+const { EXPEDICOES_2027 } = require(path.resolve(process.argv[2]));
+process.stdout.write(JSON.stringify({
+  apelidos: EXPEDICOES_2027.expedicoes.map((e) => [e.codigo, e.apelidos]),
+  frases_genericas: EXPEDICOES_2027.frases_genericas,
+}));
+"""
+
+
+def normalizar_gatilho(texto):
+    """A normalizacao dos dois lados (normalizar_texto no Conversas, expNormalizar no JS): sem acento, minusculas,
+    tudo fora de [a-z0-9] vira espaco, espacos colapsados."""
+    return re.sub(r"[^a-z0-9]+", " ", sem_acento(texto)).strip()
+
+
+def vocabulario_do_js(node, arquivo_js):
+    """({codigo: apelidos}, frases genericas) de EXPEDICOES_2027, lidos pelo node; None (e reprova) se o node falhar.
+    Uma expedicao repetida no JS soma os apelidos: no bloco real todos os apelidos valem."""
+    with tempfile.TemporaryDirectory() as pasta:
+        script = pathlib.Path(pasta) / "vocabulario.cjs"
+        script.write_text(SCRIPT_VOCABULARIO_NODE, encoding="utf-8")
+        resultado = subprocess.run(
+            [node, str(script), str(arquivo_js)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=LIMITE_NODE_SEGUNDOS,
+        )
+    if resultado.returncode != 0:
+        check(False, f"node lendo o vocabulario de {arquivo_js.name} saiu com codigo {resultado.returncode}: {resultado.stderr[-600:]}")
+        return None
+    lido = json.loads(resultado.stdout)
+    apelidos = {}
+    for codigo, lista in lido["apelidos"]:
+        apelidos.setdefault(codigo, []).extend(lista)
+    return apelidos, lido["frases_genericas"]
+
+
+def vocabulario_do_conversas(arquivo_py):
+    """({codigo: apelidos}, frases genericas) de APELIDOS_EXPEDICAO e FRASES_GENERICAS, lidos como TEXTO por ast (so
+    literais; nada do Conversas e importado); None (e reprova) se o arquivo, a sintaxe ou algum dos dois literais faltar."""
+    try:
+        arvore = ast.parse(arquivo_py.read_text(encoding="utf-8"))
+        valores = {}
+        for no in arvore.body:
+            if isinstance(no, ast.Assign):
+                alvos = no.targets
+            elif isinstance(no, ast.AnnAssign) and no.value is not None:
+                alvos = [no.target]
+            else:
+                continue
+            for alvo in alvos:
+                if isinstance(alvo, ast.Name) and alvo.id in NOMES_VOCABULARIO_CONVERSAS:
+                    valores[alvo.id] = ast.literal_eval(no.value)
+    except (OSError, SyntaxError, ValueError) as erro:
+        check(False, f"{arquivo_py.name}: nao consegui ler {', '.join(NOMES_VOCABULARIO_CONVERSAS)} como literais ({erro})")
+        return None
+    faltam = [nome for nome in NOMES_VOCABULARIO_CONVERSAS if nome not in valores]
+    if faltam:
+        check(False, f"{arquivo_py.name}: faltou a atribuicao de {', '.join(faltam)}")
+        return None
+    return valores["APELIDOS_EXPEDICAO"], valores["FRASES_GENERICAS"]
+
+
+def checar_vocabulario_expedicoes(arquivo_js=ARQUIVO_EXPEDICOES_JS, arquivo_conversas=ARQUIVO_EXPEDICOES_CONVERSAS):
+    """EXP27-01. O vocabulario que liga o bloco da Bia (expedicoes_2027.js) tem de ser o MESMO que roteia o lead no
+    Conversas (expedicoes.py): se um lado ganhar, perder ou mudar de expedicao um apelido ou uma frase generica, a
+    Bia passa a falar de expedicao com quem o codigo nao mandou para a vendedora, ou deixa de falar com quem mandou.
+    Compara por expedicao (apelidos) e as frases genericas, depois da normalizacao que os dois lados usam, e exige
+    que cada frase ja esteja normalizada (os dois casam a frase como esta: uma com acento nunca casaria)."""
+    node = shutil.which("node")
+    if node is None or not arquivo_js.is_file():
+        print("AVISO: 'node' ou expedicoes_2027.js ausente - paridade do vocabulario das Expedicoes 2027 (JS x Conversas) PULADA (SKIP).")
+        return
+    do_js = vocabulario_do_js(node, arquivo_js)
+    do_conversas = vocabulario_do_conversas(arquivo_conversas)
+    if do_js is None or do_conversas is None:
+        return
+    (apelidos_js, frases_js), (apelidos_py, frases_py) = do_js, do_conversas
+    normal_js = {codigo: {normalizar_gatilho(apelido) for apelido in lista} for codigo, lista in apelidos_js.items()}
+    normal_py = {codigo: {normalizar_gatilho(apelido) for apelido in lista} for codigo, lista in apelidos_py.items()}
+    divergencias = []
+    for codigo in sorted(set(normal_js) | set(normal_py)):
+        if codigo not in normal_py or codigo not in normal_js:
+            divergencias.append(f"expedicao {codigo} so no {'JS' if codigo in normal_js else 'Conversas'}")
+            continue
+        divergencias += [f"{codigo}: '{apelido}' so no JS" for apelido in sorted(normal_js[codigo] - normal_py[codigo])]
+        divergencias += [f"{codigo}: '{apelido}' so no Conversas" for apelido in sorted(normal_py[codigo] - normal_js[codigo])]
+    genericas_js = {normalizar_gatilho(frase) for frase in frases_js}
+    genericas_py = {normalizar_gatilho(frase) for frase in frases_py}
+    divergencias += [f"frase generica '{frase}' so no JS" for frase in sorted(genericas_js - genericas_py)]
+    divergencias += [f"frase generica '{frase}' so no Conversas" for frase in sorted(genericas_py - genericas_js)]
+    regra("vocabulario das expedicoes: apelidos por expedicao e frases genericas iguais no JS (bloco da Bia) e no Conversas (roteamento)", divergencias)
+    todas = [*frases_js, *frases_py, *(a for lista in (*apelidos_js.values(), *apelidos_py.values()) for a in lista)]
+    regra(
+        "vocabulario das expedicoes: toda frase ja esta normalizada nos dois lados (o casamento usa a frase como esta)",
+        sorted({frase for frase in todas if normalizar_gatilho(frase) != frase}),
+    )
+
+
 def main():
     preparar_console()
+    checar_vocabulario_expedicoes()
     caminho, caminho_fatos = resolver_caminhos(sys.argv)
     casos, conversas, fatos = carregar_entrada(caminho, caminho_fatos)
     if casos is None:

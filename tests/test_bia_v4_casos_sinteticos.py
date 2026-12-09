@@ -100,7 +100,7 @@ CATEGORIAS_MINIMO = {
     "retorno": 13,
     "falhas": 45,
 }
-TOTAL_MINIMO = 230  # EXP27-01: 20 a menos (a categoria da campanha antiga, de 30 casos, virou expedicoes_2027, de 10)
+TOTAL_MINIMO = 230  # EXP27-01: 20 a menos (o minimo da categoria da campanha antiga era 30; o de expedicoes_2027 e 10)
 TOTAL_MAXIMO = 400
 PERFIS_FALHA = (
     "crm_fora",

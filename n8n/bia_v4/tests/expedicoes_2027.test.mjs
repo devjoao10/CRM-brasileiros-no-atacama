@@ -3,12 +3,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import entrada from '../code/entrada.js';
 import exp from '../code/expedicoes_2027.js';
 import guarda from '../code/guarda.js';
 import { registrarTestesDeCompatibilidade, registrarTesteSemCaracteresInvisiveis } from './_compat_n8n.mjs';
 
 const { EXPEDICOES_2027, LINK_MATERIAL_EXPEDICOES, expMontarTexto, blocoExpedicoes2027 } = exp;
 const { avaliarSaida } = guarda;
+const { normalizarEntrada, separarLoteAtual } = entrada;
 
 // Os 5 textos que os botões da LP do Carnaval mandam pelo WhatsApp (EXP27-01).
 const TEXTOS_LP_CARNAVAL = [
@@ -397,6 +399,69 @@ test('histórico aceita lista de textos, de objetos {texto}/{content} ou um text
   }
 });
 
+// O Conversas só roteia o lead à vendedora pelo que o CLIENTE escreveu. O histórico traz também as falas do
+// atendimento (equipe, resposta automática, a própria Bia): se elas ligassem o bloco, a Bia ofereceria
+// expedição a um lead que o Conversas nunca roteou e ele cairia no rodízio normal.
+const AGORA_NA_JANELA = '2026-12-10T10:00:00-03:00';
+const FALA_QUE_CITA_A_EXPEDICAO = 'Conheça as Expedições 2027 da BNA!';
+const neutra = (historicoTexto) => blocoExpedicoes2027({ agoraISO: AGORA_NA_JANELA, mensagem: 'quero saber mais', historicoTexto });
+
+test('expedição citada só numa fala do atendimento não liga o bloco (o lead não foi roteado pelo código)', () => {
+  assert.deepEqual(neutra([{ papel: 'atendimento', texto: FALA_QUE_CITA_A_EXPEDICAO }]), { ativo: true, relevante: false, texto: null });
+});
+
+test('a mesma fala escrita pelo cliente liga o bloco: {papel:"cliente"}, objeto sem papel e texto puro', () => {
+  for (const item of [{ papel: 'cliente', texto: FALA_QUE_CITA_A_EXPEDICAO }, { texto: FALA_QUE_CITA_A_EXPEDICAO }, FALA_QUE_CITA_A_EXPEDICAO]) {
+    const r = neutra([item]);
+    assert.equal(r.relevante, true, JSON.stringify(item));
+    assert.equal(typeof r.texto, 'string', JSON.stringify(item));
+  }
+});
+
+test('só o cliente liga o bloco no histórico misto; a mensagem atual sempre conta', () => {
+  const atendimento = { papel: 'atendimento', texto: FALA_QUE_CITA_A_EXPEDICAO };
+  const cliente = { papel: 'cliente', texto: FALA_QUE_CITA_A_EXPEDICAO };
+  const oi = { papel: 'cliente', texto: 'oi' };
+  assert.equal(neutra([atendimento, oi]).relevante, false);
+  assert.equal(neutra([oi, atendimento, { papel: 'atendimento', texto: 'Tem a expedição de páscoa' }]).relevante, false);
+  assert.equal(neutra([atendimento, cliente]).relevante, true);
+  const comTemaNaMensagem = blocoExpedicoes2027({ agoraISO: AGORA_NA_JANELA, mensagem: TEXTOS_LP_CARNAVAL[0], historicoTexto: [atendimento] });
+  assert.equal(comTemaNaMensagem.relevante, true);
+});
+
+test('histórico cru do Conversas ({direction, content}): outbound não liga o bloco, inbound liga', () => {
+  assert.equal(neutra([{ direction: 'outbound', content: FALA_QUE_CITA_A_EXPEDICAO, type: 'text' }]).relevante, false);
+  assert.equal(neutra([{ direction: 'inbound', content: FALA_QUE_CITA_A_EXPEDICAO, type: 'text' }]).relevante, true);
+});
+
+test('papel desconhecido não é cliente: na dúvida o bloco não liga', () => {
+  for (const papel of ['bia', 'assistente', 'sistema', 'Cliente', null, '']) {
+    assert.equal(neutra([{ papel, texto: FALA_QUE_CITA_A_EXPEDICAO }]).relevante, false, String(papel));
+  }
+});
+
+test('pelo caminho real do nó 01 (entrada.js): a citação numa saída do Conversas não liga o bloco; numa entrada, liga', () => {
+  const anterioresDe = (direction) => {
+    const { conversa } = normalizarEntrada({
+      conversation_id: 7,
+      lead_id: 7,
+      whatsapp: '5511900000001',
+      nome: 'Cliente Teste',
+      mensagem: 'quero saber mais',
+      historico: [
+        { direction, content: FALA_QUE_CITA_A_EXPEDICAO, type: 'text' },
+        { direction: 'inbound', content: 'quero saber mais', type: 'text' },
+      ],
+      na_fila_humana: false,
+    });
+    return separarLoteAtual(conversa.historico, conversa.mensagem).anteriores;
+  };
+  assert.deepEqual(anterioresDe('outbound').map((item) => item.papel), ['atendimento']);
+  assert.equal(neutra(anterioresDe('outbound')).relevante, false);
+  assert.deepEqual(anterioresDe('inbound').map((item) => item.papel), ['cliente']);
+  assert.equal(neutra(anterioresDe('inbound')).relevante, true);
+});
+
 test('relevante é calculado à parte de ativo: fora da janela o texto some, mas o tema continua detectado', () => {
   assert.deepEqual(bloco('2026-11-30'), { ativo: false, relevante: true, texto: null });
   assert.deepEqual(bloco('2027-11-20'), { ativo: false, relevante: true, texto: null });
@@ -500,6 +565,7 @@ registrarTestesDeCompatibilidade({
     (m) => m.blocoExpedicoes2027({ agoraISO: '2026-11-30', mensagem: TEXTOS_LP_CARNAVAL[0] }),
     (m) => m.blocoExpedicoes2027({ agoraISO: '2027-03-01', mensagem: 'e a próxima saída?', historicoTexto: [{ papel: 'cliente', texto: TEXTOS_LP_CARNAVAL[3] }] }),
     (m) => m.blocoExpedicoes2027({ agoraISO: '2026-12-01', mensagem: MENSAGEM_NEUTRA, historicoTexto: [] }),
+    (m) => m.blocoExpedicoes2027({ agoraISO: AGORA_NA_JANELA, mensagem: 'quero saber mais', historicoTexto: [{ papel: 'atendimento', texto: FALA_QUE_CITA_A_EXPEDICAO }, { direction: 'outbound', content: FALA_QUE_CITA_A_EXPEDICAO }] }),
   ],
 });
 registrarTesteSemCaracteresInvisiveis('expedicoes_2027.js');

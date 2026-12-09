@@ -988,7 +988,7 @@ test('valor_monetario: 4x4, percentual solto, altitude e distância não são pr
 // ---------------------------------------------------------------------------
 
 const CONDICOES_AFIRMADAS = [
-  // a frase que o replay deixou passar (s-024): desconto no Pix, sem número
+  // a frase que o replay deixou passar num caso da campanha antiga (hoje fora da fixture): desconto no Pix, sem número
   'Entendo! No Pix tem desconto!',
   'No Pix tem desconto! A equipe te passa o valor certinho na cotação.',
   // existe / há / rola / temos / está com

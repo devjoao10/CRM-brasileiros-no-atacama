@@ -2,7 +2,8 @@
 //
 // Substitui o bloco da campanha anterior, com o mesmo mecanismo: dados + vocabulário de gatilho + janela
 // de vigência. O bloco só entra no prompt da redatora quando hoje (em Brasília) está na janela das
-// expedições E a conversa toca no tema; fora disso não ocupa contexto. Valores, preços, parcelas,
+// expedições E o cliente toca no tema (na mensagem atual ou no que escreveu antes; falas do atendimento
+// não contam); fora disso não ocupa contexto. Valores, preços, parcelas,
 // percentuais e condições de pagamento NUNCA estão nos dados: são assunto exclusivo da equipe humana.
 //
 // Fontes dos dados: calendário da LP "Expedições 2027" (títulos exatos, datas e resumo de cada
@@ -257,6 +258,17 @@ function expTextoDoItem(item) {
   return '';
 }
 
+// Só o que o CLIENTE escreveu liga o bloco: o Conversas roteia o lead à vendedora pelas mensagens dele (inbound),
+// e o histórico traz também as saídas (equipe, resposta automática, a própria Bia). Cliente = texto puro, objeto
+// sem `papel` nem `direction`, `papel` 'cliente' (o valor que entrada.js grava) ou `direction` 'inbound' (histórico
+// cru). Qualquer outro papel ou direção não é do cliente: na dúvida o bloco não liga.
+function expEhDoCliente(item) {
+  if (item === null || typeof item !== 'object') return true;
+  const papelOk = item.papel === undefined || item.papel === 'cliente';
+  const direcaoOk = item.direction === undefined || String(item.direction).trim().toLowerCase() === 'inbound';
+  return papelOk && direcaoOk;
+}
+
 // Frase inteira entre espaços: "circuito w" não casa com "circuito wireless".
 function expTemGatilho(texto, frases) {
   const alvo = ` ${expNormalizar(texto)} `;
@@ -306,9 +318,9 @@ function expMontarTexto(dados, dia, link) {
 
 /**
  * Bloco das Expedições em grupo 2027 para o prompt da redatora.
- * `ativo` = hoje (em Brasília) está na janela e ainda há saída por vir; `relevante` = a mensagem ou
- * qualquer item do histórico toca no tema (calculado à parte de `ativo`); `texto` só existe quando
- * os dois são verdadeiros.
+ * `ativo` = hoje (em Brasília) está na janela e ainda há saída por vir; `relevante` = a mensagem atual
+ * ou qualquer item do histórico ESCRITO PELO CLIENTE toca no tema (falas do atendimento não contam;
+ * calculado à parte de `ativo`); `texto` só existe quando os dois são verdadeiros.
  * @param {{agoraISO: string, mensagem: string, historicoTexto: Array<string|object>|string}} entrada
  * @returns {{ativo: boolean, relevante: boolean, texto: string|null}}
  */
@@ -319,7 +331,7 @@ function blocoExpedicoes2027(entrada) {
   const ativo = dia !== null && dia >= de && dia <= ate && EXPEDICOES_2027.expedicoes.some((expedicao) => expedicao.fim >= dia);
   const historico = Array.isArray(dados.historicoTexto) ? dados.historicoTexto : [dados.historicoTexto];
   const frases = EXPEDICOES_2027.frases_genericas.concat(...EXPEDICOES_2027.expedicoes.map((expedicao) => expedicao.apelidos));
-  const relevante = [dados.mensagem, ...historico].some((item) => expTemGatilho(expTextoDoItem(item), frases));
+  const relevante = [dados.mensagem, ...historico.filter(expEhDoCliente)].some((item) => expTemGatilho(expTextoDoItem(item), frases));
   return { ativo, relevante, texto: ativo && relevante ? expMontarTexto(EXPEDICOES_2027, dia, LINK_MATERIAL_EXPEDICOES) : null };
 }
 
