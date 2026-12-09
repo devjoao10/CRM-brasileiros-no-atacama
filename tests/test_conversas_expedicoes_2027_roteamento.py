@@ -534,6 +534,8 @@ async def cenarios():
     check(funis_do_lead(lead_8) == {FUNIL_PRINCIPAL: "em_contato"} and tags_do_lead(lead_8) == set()
           and fotografia() == {**antes_8, "lead_history": antes_8["lead_history"] + 1},
           "3.8 o funil e as etiquetas do lead nao mudam; so o marcador entra no historico")
+    receber(conv_8, "obrigada")
+    check(expedicao_pendente(conv_8, db, hoje=HOJE) is None, "3.8 proxima mensagem sem mencao: expedicao_pendente -> None")
 
     # 3.9 fila: mantem queued_at; ja atendida e fora da fila volta a esperar; ja e dela
     for rotulo, numero, campos, fila_ok, resposta in (
