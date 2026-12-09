@@ -16,9 +16,9 @@
 // colidir com os outros módulos de code/ (o build os concatena). Tudo depois da linha de
 // marcador de exports é removido pelo build.
 
-// Link do PDF "Material completo das expedições" no Drive. Ainda não existe (lacuna do EXP27-01):
-// vazio = a linha do material não entra no bloco. Preencher aqui quando o PDF for publicado.
-const LINK_MATERIAL_EXPEDICOES = '';
+// Link da pasta do Drive (leitura pública por link) com os PDFs do calendário 2027 e do roteiro do
+// Céus do Carnaval. Vazio = a linha do material não entra no bloco.
+const LINK_MATERIAL_EXPEDICOES = 'https://drive.google.com/drive/folders/1CFuhFJG8nxI0ERqrwKYcTKb3x7ZMrzZZ';
 
 // Gatilhos já normalizados (minúsculas, sem acento, só letras e dígitos): ver expNormalizar.
 // "uyuni", "expedicao", "pascoa" e "pacote" sozinhos NÃO são gatilho: aparecem em conversa comum.
@@ -311,7 +311,7 @@ function expMontarTexto(dados, dia, link) {
   ];
   saidas.filter((expedicao) => expedicao.detalhes).forEach((expedicao) => linhas.push(...expLinhasDetalhes(expedicao)));
   if (typeof link === 'string' && link.trim() !== '') {
-    linhas.push(`Material completo das expedições: ${link.trim()} (envie quando o cliente pedir o material, o PDF ou o roteiro completo).`);
+    linhas.push(`Material completo das expedições: ${link.trim()} (pasta com os PDFs do calendário 2027 e do roteiro do Céus do Carnaval). Envie este link na sua primeira resposta sobre as expedições e de novo quando o cliente pedir o material, o PDF ou o roteiro; fora isso, não repita.`);
   }
   return linhas.join('\n');
 }

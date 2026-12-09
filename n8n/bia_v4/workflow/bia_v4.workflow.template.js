@@ -14,7 +14,8 @@ const MODELO_REESCRITA = 'models/gemini-3.5-flash-lite';
 const TEMPERATURA_REDATOR = 0.4;
 const TEMPERATURA_EXTRATOR = 0;
 const TEMPERATURA_REESCRITA = 0.2;
-const MAX_TOKENS_REDACAO = 1024;
+// Igual à V4 ao vivo, ajustada direto no n8n para 4096 (export de 09/12/2026); 1024 a reverteria.
+const MAX_TOKENS_REDACAO = 4096;
 const MAX_ITERACOES_REDATOR = 4;
 
 // IDs das credenciais na instância (global-constraints): o JSON importado na UI já vem ligado a elas.

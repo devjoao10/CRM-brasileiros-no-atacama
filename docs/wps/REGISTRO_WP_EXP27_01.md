@@ -39,7 +39,7 @@ das expedições na Bia V4 e JS da LP do calendário. **Sem migration; `app/` (C
 - **Gatilho: só o que o cliente escreveu**: a mensagem do lote atual e os itens do histórico cujo papel é o do cliente,
   com o vocabulário do Conversas; texto de saída (equipe ou Bia) não liga o bloco. Vigência 01/12/2026 a 19/11/2027; o nó
   `04` devolve `expedicoes_2027` e o nó `10` o anexa à SITUAÇÃO (inclusive em `pos_fila`).
-- **Lacuna**: `LINK_MATERIAL_EXPEDICOES` (`code/expedicoes_2027.js`) vazia (o PDF no Drive não existe): a Bia não cita material.
+- **Material**: `LINK_MATERIAL_EXPEDICOES` (`code/expedicoes_2027.js`) agora guarda a pasta do Drive com os PDFs (calendário 2027 e Céus do Carnaval), preenchida em follow-up; a Bia envia o link na primeira resposta sobre as expedições e quando o cliente pede material, PDF ou roteiro; `redator_sistema` aceita esse link além dos da base; o `redator_reserva`, só ele.
 
 ### LP do calendário
 `docs/expedicoes_2027/lp_calendario_whatsapp.md`: JS do formulário da LP do calendário, que abre o WhatsApp da BNA com
