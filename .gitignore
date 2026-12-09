@@ -196,3 +196,6 @@ backups/
 .claude/.aia-harness-pending/
 graphify-out/cost.json
 graphify-out/cache/
+
+# BIA-RESILIENCIA-01: corpus real anonimizado para o replay local (nunca versionar)
+n8n/bia_v4/simulacao/corpus_local/

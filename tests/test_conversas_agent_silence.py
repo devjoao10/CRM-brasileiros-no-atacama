@@ -18,11 +18,22 @@ A causa raiz estava escrita na propria docstring da funcao: "quem chama nao
 precisa distinguir os modos de falha". Precisa: os dois casos pedem acoes
 opostas.
 
+BIA-RESILIENCIA-01 (F13) — a degradacao deixou de falar com o cliente: nenhum
+texto fixo de instabilidade (o dono proibiu qualquer texto com cara de erro).
+A distincao silencio x falha continua valendo, e e o que este arquivo trava:
+
+    silencio (204 / 205 / `{"ignorar": true}`) -> nada enviado, conversa
+                                                  INTACTA, sem ERROR no log
+    falha real (500, timeout, 404 atual)       -> nada enviado, conversa vai
+                                                  para a fila humana, ERROR no log
+
 ATENCAO — ESTA E METADE DA CORRECAO. A outra metade e uma alteracao MANUAL no
 n8n (`Ignorar mensagem`: 404 -> 204), descrita em docs/audit/N8N_MANUAL_CHANGES.md
 e ainda NAO aplicada em producao. O ultimo bloco deste arquivo trava exatamente
-isso: enquanto o n8n mandar 404, o cliente CONTINUA recebendo o fallback, e o
-teste afirma esse fato em vez de escondê-lo.
+isso: enquanto o n8n mandar 404, a reacao de emoji CONTINUA sendo tratada como
+falha (a conversa vai para a fila e o log grava ERROR; o cliente, desde
+BIA-RESILIENCIA-01, ja nao recebe texto algum), e o teste afirma esse fato em
+vez de escondê-lo.
 
 n8n e Meta mockados; nenhuma rede, nenhuma credencial. Mesmo padrao de
 tests/test_conversas_agent_timeout.py.
@@ -31,8 +42,10 @@ Rodar:  python tests/test_conversas_agent_silence.py
 """
 import asyncio
 import json
+import logging
 import os
 import pathlib
+import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -62,11 +75,12 @@ from app.services import whatsapp  # noqa: E402
 
 Base.metadata.create_all(bind=engine)
 
-# AUDIT-2026-08-F2: o texto de fallback tem emoji, e o codec padrao do Windows
-# (cp1252) nao consegue imprimi-lo — o teste morria com UnicodeEncodeError em vez
-# de reprovar. Mesma classe de defeito que a fase anterior corrigiu nas 16
-# chamadas de subprocess.run sem `encoding`: verde no CI Linux, quebrado na
-# maquina de quem escreve o codigo.
+# AUDIT-2026-08-F2: o texto de fallback (removido em BIA-RESILIENCIA-01) tinha
+# emoji, e o codec padrao do Windows (cp1252) nao consegue imprimi-lo — o teste
+# morria com UnicodeEncodeError em vez de reprovar. Mesma classe de defeito que a
+# fase anterior corrigiu nas 16 chamadas de subprocess.run sem `encoding`: verde
+# no CI Linux, quebrado na maquina de quem escreve o codigo. A reconfiguracao
+# fica: qualquer mensagem de check com emoji repete o problema.
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except (AttributeError, ValueError):  # pragma: no cover - stdout exotico
@@ -126,6 +140,8 @@ class _FakeAsyncClient:
         m = modo["m"]
         if m == "silencio_204":
             return _FakeResp(204)
+        if m == "silencio_205":
+            return _FakeResp(205)
         if m == "silencio_ignorar":
             return _FakeResp(200, {"ignorar": True})
         if m == "404_atual":
@@ -159,17 +175,57 @@ def nova_conversa():
         s.close()
 
 
+class _CapturaLog(logging.Handler):
+    """Guarda (nivel, mensagem) de tudo que chega ao logger raiz."""
+
+    def __init__(self):
+        super().__init__()
+        self.registros = []
+
+    def emit(self, record):
+        self.registros.append((record.levelname, record.getMessage()))
+
+
+# Linhas de log da ULTIMA execucao de `roda`.
+ultimo_log = {"registros": []}
+
+
+def erros_do_log():
+    return [m for nivel, m in ultimo_log["registros"] if nivel in ("ERROR", "CRITICAL")]
+
+
+def erros_de_degradacao(cid):
+    """ERRORs que dizem que a Bia falhou NESTA conversa e que nada foi enviado."""
+    return [m for m in erros_do_log() if "NENHUMA mensagem" in m and re.search(rf"\b{cid}\b", m)]
+
+
+def estado(cid):
+    """(is_bot_active, queued_at): o que a falha mexe e o silencio NAO mexe."""
+    s = SessionLocal()
+    try:
+        c = s.query(Conversation).filter(Conversation.id == cid).first()
+        return c.is_bot_active, c.queued_at
+    finally:
+        s.close()
+
+
 def roda(cid, m):
-    """Executa _forward_to_agent e devolve (posts, textos enviados, outbounds)."""
+    """Executa _forward_to_agent e devolve (posts, textos enviados, outbounds).
+
+    O log da execucao fica em `ultimo_log["registros"]`."""
     modo["m"] = m
     posts["n"] = 0
     antes = len(enviados)
+    captura = _CapturaLog()
+    logging.getLogger().addHandler(captura)
     s = SessionLocal()
     try:
         conv = s.query(Conversation).filter(Conversation.id == cid).first()
         asyncio.run(wh._forward_to_agent(conv, "mensagem do cliente", s))
     finally:
         s.close()
+        logging.getLogger().removeHandler(captura)
+    ultimo_log["registros"] = captura.registros
     s = SessionLocal()
     try:
         outs = s.query(Message).filter(
@@ -180,16 +236,22 @@ def roda(cid, m):
     return posts["n"], enviados[antes:], outs
 
 
-# ═══ 1. SILENCIO: 204 ═══════════════════════════════════════════════════
-print("1) 204 = a Bia decidiu nao responder")
+# ═══ 1. SILENCIO: 204 e 205 ═════════════════════════════════════════════
+print("1) 204 / 205 = a Bia decidiu nao responder")
 
 cid = nova_conversa()
 n_posts, textos, outs = roda(cid, "silencio_204")
 check(n_posts == 1, f"exatamente um POST ao agente (got {n_posts})")
 check(textos == [], f"NADA foi enviado ao cliente (got {textos})")
 check(len(outs) == 0, f"nenhuma mensagem outbound persistida (got {len(outs)})")
-check(wh.AGENT_FALLBACK_REPLY not in textos,
-      "o cliente NAO recebeu 'tive uma instabilidade'")
+check(estado(cid) == (True, None),
+      f"conversa INTACTA: Bia ligada e fora da fila (got {estado(cid)})")
+check(erros_do_log() == [], f"silencio NAO grava ERROR (got {erros_do_log()})")
+
+cid = nova_conversa()
+n_posts, textos, outs = roda(cid, "silencio_205")
+check(textos == [] and len(outs) == 0 and estado(cid) == (True, None) and erros_do_log() == [],
+      "205 e silencio igual ao 204: nada enviado, conversa intacta, sem ERROR")
 
 
 # ═══ 2. SILENCIO: 200 {"ignorar": true} ═════════════════════════════════
@@ -200,21 +262,30 @@ cid = nova_conversa()
 n_posts, textos, outs = roda(cid, "silencio_ignorar")
 check(textos == [], f"NADA enviado ao cliente (got {textos})")
 check(len(outs) == 0, "nenhuma outbound persistida")
+check(estado(cid) == (True, None),
+      f"conversa INTACTA: Bia ligada e fora da fila (got {estado(cid)})")
+check(erros_do_log() == [], f"silencio NAO grava ERROR (got {erros_do_log()})")
 
 
-# ═══ 3. FALHA continua sendo falha ══════════════════════════════════════
+# ═══ 3. FALHA continua sendo falha — mas sem texto ao cliente ═══════════
 print()
-print("3) erro de verdade continua gerando UM fallback")
+print("3) erro de verdade NAO envia texto ao cliente, mas vai para a fila e grava ERROR")
 
 cid = nova_conversa()
 n_posts, textos, outs = roda(cid, "erro_500")
-check(textos == [wh.AGENT_FALLBACK_REPLY],
-      f"exatamente um fallback no 500 (got {len(textos)} mensagem(ns))")
-check(len(outs) == 1, f"o fallback foi persistido (got {len(outs)})")
+check(textos == [], f"BIA-RESILIENCIA-01: no 500 NADA e enviado ao cliente (got {textos})")
+check(len(outs) == 0, f"nenhuma outbound persistida (got {len(outs)})")
+bia_ligada, na_fila = estado(cid)
+check(bia_ligada is False and na_fila is not None,
+      f"a falha NAO e silencio: a conversa vai para a fila humana (got {estado(cid)})")
+check(len(erros_de_degradacao(cid)) == 1,
+      f"e o log grava UM ERROR com o id da conversa (got {erros_do_log()})")
 
 cid = nova_conversa()
 n_posts, textos, outs = roda(cid, "timeout")
-check(textos == [wh.AGENT_FALLBACK_REPLY], "timeout tambem gera fallback")
+check(textos == [], f"timeout tambem NAO envia nada (got {textos})")
+check(estado(cid)[1] is not None and len(erros_de_degradacao(cid)) == 1,
+      "timeout tambem vai para a fila e grava ERROR")
 check(n_posts == 1, "sem retry: um unico POST mesmo no timeout")
 
 
@@ -226,7 +297,8 @@ cid = nova_conversa()
 n_posts, textos, outs = roda(cid, "ok")
 check(textos == ["oi", "como posso ajudar?"],
       f"as duas partes chegaram ao cliente (got {textos})")
-check(wh.AGENT_FALLBACK_REPLY not in textos, "nenhum fallback no caminho feliz")
+check(estado(cid) == (True, None) and erros_do_log() == [],
+      "e nenhum efeito de degradacao no caminho feliz: fora da fila, sem ERROR")
 
 
 # ═══ 5. A METADE QUE FALTA — n8n ainda manda 404 ════════════════════════
@@ -235,8 +307,11 @@ print("5) o que AINDA acontece em producao ate a mudanca manual no n8n")
 
 cid = nova_conversa()
 n_posts, textos, outs = roda(cid, "404_atual")
-check(textos == [wh.AGENT_FALLBACK_REPLY],
-      "com 404 o cliente AINDA recebe o fallback — a mudanca no n8n e obrigatoria")
+check(textos == [] and len(outs) == 0,
+      f"com 404 o cliente nao recebe texto algum (BIA-RESILIENCIA-01) (got {textos})")
+check(estado(cid)[1] is not None and len(erros_de_degradacao(cid)) == 1,
+      "mas a reacao de emoji AINDA e tratada como falha: conversa na fila e ERROR no log — "
+      "a mudanca no n8n continua obrigatoria")
 
 # O export de producao versionado ainda diz 404: enquanto disser, o item
 # continua aberto. Se alguem versionar um export com 204, este check acusa que

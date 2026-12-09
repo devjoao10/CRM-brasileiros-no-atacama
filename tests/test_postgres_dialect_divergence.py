@@ -416,8 +416,8 @@ for expr, rotulo in (("SELECT NOW()", "NOW()"), ("SELECT '{}'::jsonb", "::jsonb"
         erro = e
     check(erro is not None,
           f"PROVA: o SQLite REJEITA {rotulo} ({type(erro).__name__ if erro else 'nao rejeitou'}) "
-          f"— auto_create_lead_in_crm/sync_responsavel_to_crm sao codigo "
-          f"SO-PostgreSQL e a suite em SQLite nao pode executa-los nunca")
+          f"— auto_create_lead_in_crm e codigo "
+          f"SO-PostgreSQL e a suite em SQLite nao pode executa-lo nunca")
 
 check(crm.count("except Exception as e:") >= 5,
       "e cada um desses caminhos esta dentro de `except Exception` que devolve "

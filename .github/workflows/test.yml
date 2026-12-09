@@ -256,6 +256,14 @@ jobs:
         run: |
           python -c "import psycopg2; conn = psycopg2.connect('postgresql://proof:proof@localhost:5432/workersproof'); conn.autocommit = True; cur = conn.cursor(); cur.execute('CREATE DATABASE schemaproof'); cur.close(); conn.close()"
 
+      - name: Criar terceiro banco no mesmo servico Postgres (prova do roteamento da expedicao 2027)
+        # EXP27-01: `test_conversas_expedicoes_2027_roteamento_pg.py` prova a trava de linha e a concorrencia
+        # do roteamento contra PostgreSQL real. Ele cria e descarta um schema proprio, mas num banco PROPRIO
+        # (`exp27proof`): nunca divide catalogo com `workersproof` nem com `schemaproof`, onde o bloco D
+        # faz `DROP SCHEMA public CASCADE`. Mesma tecnica do step acima.
+        run: |
+          python -c "import psycopg2; conn = psycopg2.connect('postgresql://proof:proof@localhost:5432/workersproof'); conn.autocommit = True; cur = conn.cursor(); cur.execute('CREATE DATABASE exp27proof'); cur.close(); conn.close()"
+
       - name: Rodar suite Conversas
         env:
           ENVIRONMENT: development
@@ -270,6 +278,11 @@ jobs:
           # MESMO servico deste job — nunca `workersproof`, que o DROP SCHEMA
           # CASCADE deste bloco apagaria.
           DATABASE_URL_CHECK_BIA_V2_SCHEMA_PROOF: postgresql://proof:proof@localhost:5432/schemaproof
+          # Liga a prova do roteamento da expedicao 2027 (EXP27-01) contra PostgreSQL: o teste
+          # `test_conversas_expedicoes_2027_roteamento_pg.py` FALHA no CI sem esta var (so faz skip fora dele).
+          # Banco PROPRIO (`exp27proof`, criado no step acima). NUNCA `DATABASE_URL` puro: o engine do app
+          # le essa var em todo teste do loop abaixo, e a suite inteira do Conversas passaria a rodar em PostgreSQL.
+          DATABASE_URL_EXP27_ROTEAMENTO_PROOF: postgresql://proof:proof@localhost:5432/exp27proof
         run: |
           python --version
           # Ver o comentario equivalente no job crm.

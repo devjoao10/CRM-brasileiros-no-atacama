@@ -94,8 +94,23 @@ _PROTEGIDOS = (
     # resposta da Bia e descartada se ela foi desligada durante a chamada ao
     # agente; o ramo degradado preserva o dono; payload ganha `na_fila_humana`.
     # Nenhuma referencia as colunas da V2 — a Familia B.1 continua verde.
+    # BIA-RESILIENCIA-01 / F13 (decisao do dono, plano de 2026-11-11: nenhum texto
+    # fixo com cara de erro chega ao cliente; hash recalculado A MAO de novo, mesma
+    # formula): a falha real da Bia (timeout, HTTP != 200, `resposta` invalida ou
+    # vazia) deixa de enviar o texto fixo de instabilidade — `AGENT_FALLBACK_REPLY`
+    # saiu — e passa a so mover a conversa para a fila (como antes) e gravar ERROR;
+    # o silencio deliberado (204/205/`ignorar`) segue intacto. Nenhuma referencia as
+    # colunas da V2 — a Familia B.1 continua verde.
+    # EXP27-01 (pedido explicito do dono em 2026-12-08; hash recalculado A MAO, mesma formula):
+    # antes de vincular a conversa ao lead, o webhook pergunta a
+    # `expedicoes_roteamento.expedicao_pendente` se o cliente citou uma expedicao 2027; o
+    # funil do lead NOVO sai de `expedicoes_roteamento.funil_do_lead_novo` (conversa livre
+    # ou da vendedora vai para o funil das expedicoes; conversa de outra pessoa fica no
+    # funil padrao) e, depois do vinculo, `expedicoes_roteamento.rotear_expedicao` entrega
+    # a conversa a vendedora, na fila e sem desligar a Bia. Nada sai para o cliente neste passo.
+    # Nenhuma referencia as colunas da V2 — a Familia B.1 continua verde.
     (CONVERSAS_DIR / "app/routers/webhook.py",
-     "2749529a20401ebdf1245a89883061482d6447f6b4eb7bcabd8913a5ca06a905"),
+     "3aeace1fff2ae1c377f4196911002bd66d672f8704e0b82640a57f4106c2c6cc"),
     # HOTFIX desta rodada (R8/R10), aprovado pelo dono; hash recalculado A MAO
     # com a formula de `_sha256_normalizado` acima. CONV-HOTFIX-R10-01 (o
     # read-repair do responsavel deixa de derrubar o inbox quando o banco o
@@ -124,8 +139,19 @@ _PROTEGIDOS = (
     # pre-filtro enche o LIMIT; o WARNING de ambiguidade passa a mascarar o numero
     # e o except loga so o tipo da excecao. So LEITURA de `leads` — nenhuma
     # escrita nova, nenhuma referencia as colunas da V2.
+    # EXP27-01 (pedido explicito do dono em 2026-12-08; hash recalculado A MAO, mesma formula):
+    # `auto_create_lead_in_crm` e `auto_link_conversation` ganham `funnel_nome` (o lead NOVO
+    # nasce no funil pedido em vez do padrao); a regra de funil e etapa sai de dentro de
+    # `auto_create_lead_in_crm` para `_normalizar_nome`, `_funis_ativos_com_nome` e
+    # `_etapa_inicial`, sem mudar comportamento nem logs, salvo o ERROR de ambiguidade, que
+    # passa a dizer QUAL funil foi pedido (so quando `funnel_nome` vem preenchido);
+    # `add_lead_to_funnel` (novo) poe um lead que ja existe num funil pelo nome, idempotente,
+    # com o evento `entered_funnel` no historico; o INSERT de `sync_responsavel_to_crm` troca
+    # `NOW()` por `CURRENT_TIMESTAMP` (mesmo valor no PostgreSQL, e roda tambem no SQLite).
+    # SQL novo portavel, `dados` sempre preenchido. Nenhuma referencia as colunas da V2 —
+    # a Familia B.1 continua verde.
     (CONVERSAS_DIR / "app/services/crm.py",
-     "67218a4279cb98fbd2e651cec6f9cecc3877331ad056fd82b1bf387498aaadfb"),
+     "cd9398d20e39e386c1c2ba492da882ab340e50ad43f95664e49f6935ebe59955"),
     # HOTFIX desta rodada: HOTFIX-LOCK-02 — `update_lead_responsavel` passa a
     # chamar o `_lock_lead()` que ja existia no proprio arquivo. So fecha a
     # corrida; nenhuma recusa, nenhum redirecionamento, nenhuma nocao de handoff.
